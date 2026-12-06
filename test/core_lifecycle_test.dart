@@ -123,6 +123,44 @@ void main() {
       expect(model.proxyGroups, isNotEmpty);
       await model.setRouteMode('direct');
       expect(model.routeMode, 'direct');
+
+      // Verify remote subscription URL import (Clash YAML with UTF-8 BOM over local HTTP server)
+      final subServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(subServer.close);
+      subServer.listen((HttpRequest req) {
+        req.response.headers.contentType = ContentType.text;
+        req.response.write(
+          '\uFEFFmixed-port: 0\n'
+          'external-controller: 127.0.0.1:0\n'
+          'mode: rule\n'
+          'proxies:\n'
+          '  - name: SubNode-HK\n'
+          '    type: ss\n'
+          '    server: 127.0.0.1\n'
+          '    port: "8388"\n'
+          '    cipher: aes-256-gcm\n'
+          '    password: test\n'
+          'proxy-groups:\n'
+          '  - name: SubProxy\n'
+          '    type: select\n'
+          '    proxies:\n'
+          '      - SubNode-HK\n'
+          '      - DIRECT\n'
+          'rules:\n'
+          '  - MATCH,SubProxy\n',
+        );
+        req.response.close();
+      });
+      await model.importSubscriptionUrl(
+        'http://127.0.0.1:${subServer.port}/sub?token=abc',
+        applyNow: true,
+      );
+      expect(model.applyFailure, isNull);
+      expect(model.running, isTrue);
+      expect(
+        model.proxyGroups.any((g) => g.name == 'SubProxy'),
+        isTrue,
+      );
     },
   );
 }

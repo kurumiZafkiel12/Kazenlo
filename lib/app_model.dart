@@ -10,6 +10,7 @@ import 'clash_api.dart';
 import 'config.dart';
 import 'core_process.dart';
 import 'native.dart';
+import 'subscription_fetcher.dart';
 
 class CoreRelease {
   const CoreRelease(this.version, this.path);
@@ -30,7 +31,7 @@ class AppModel extends ChangeNotifier {
     core = CoreProcess(native, _onCoreChanged, _log);
   }
 
-  static const baseline = '0.0.3';
+  static const baseline = '0.0.4';
   static const logLimit = 1500;
   final NativeCore native;
   final Directory data;
@@ -47,6 +48,7 @@ class AppModel extends ChangeNotifier {
   var busy = false;
   var checking = false;
   var systemProxy = false;
+  var tunEnabled = false;
   var routeMode = 'rule';
   var updateMessage = '启动后检查 GitHub 官方发布。';
   String? configurationMessage;
@@ -259,8 +261,10 @@ class AppModel extends ChangeNotifier {
     try {
       await action();
     } catch (error) {
-      configurationMessage = _message(error);
-      _log(LogSource.system, configurationMessage!);
+      final msg = _message(error);
+      configurationMessage = msg;
+      proxyMessage = msg;
+      _log(LogSource.system, msg);
     } finally {
       busy = false;
       notifyListeners();
@@ -319,6 +323,53 @@ class AppModel extends ChangeNotifier {
       systemProxy = false;
       _log(LogSource.system, '已关闭 Windows 系统代理。');
     }
+  });
+
+  Future<void> setTunMode(bool enable) => _operation(() async {
+    if (!draft.isYaml) {
+      throw const FormatException('TUN 模式需要 Mihomo YAML 配置。请先导入或新建 YAML 配置。');
+    }
+    final lines = const LineSplitter().convert(draft.text);
+    final out = <String>[];
+    var inTun = false;
+    var replacedEnable = false;
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (!line.startsWith(' ') && !line.startsWith('\t') && trimmed.isNotEmpty) {
+        if (inTun && !replacedEnable) {
+          out.add('  enable: $enable');
+          replacedEnable = true;
+        }
+        inTun = trimmed == 'tun:';
+      }
+      if (inTun && trimmed.startsWith('enable:')) {
+        out.add('  enable: $enable');
+        replacedEnable = true;
+        continue;
+      }
+      out.add(line);
+    }
+    if (inTun && !replacedEnable) {
+      out.add('  enable: $enable');
+      replacedEnable = true;
+    }
+    if (!replacedEnable) {
+      out
+        ..add('')
+        ..add('tun:')
+        ..add('  enable: $enable')
+        ..add('  device: AvenRoute')
+        ..add('  auto-route: true');
+    }
+    final next = Profile(draft.name, '${out.join('\n')}\n');
+    draft = next;
+    await _persist(saved: next);
+    saved = next;
+    tunEnabled = enable;
+    await _applyProfileInternal(next, autoStart: running || enable);
+    configurationMessage = enable
+        ? '已开启 TUN 模式（需同目录存在 wintun.dll 并以管理员身份运行）。'
+        : '已关闭 TUN 模式。';
   });
 
   Future<void> setRouteMode(String mode) async {
@@ -414,21 +465,22 @@ class AppModel extends ChangeNotifier {
       _operation(() async {
         proxyMessage = '正在拉取订阅…';
         notifyListeners();
+        final rawText = await SubscriptionFetcher.fetch(url);
         final existing = draft.isYaml ? draft.text : null;
-        final res = await NativeCore.fetchSubscription(
-          url,
-          existingYaml: existing,
-          bundledDirectory: bin,
-        );
+        final res = native.importNodes(rawText, existingYaml: existing);
         final yaml = res['yaml'] as String;
         final added = (res['added'] as int?) ?? 0;
+        final warnings = ((res['warnings'] as List<dynamic>?) ?? const [])
+            .map((e) => e.toString())
+            .toList();
         final uri = Uri.tryParse(url.trim());
         final host = uri?.host.isNotEmpty == true ? uri!.host : 'subscription';
         final next = Profile('$host.yaml', yaml);
         draft = next;
         await _persist(saved: next);
         saved = next;
-        proxyMessage = '已从订阅导入 $added 个节点。';
+        final warnSuffix = warnings.isEmpty ? '' : '\n${warnings.join('\n')}';
+        proxyMessage = '已从订阅导入 $added 个节点。$warnSuffix';
         configurationMessage = proxyMessage;
         if (applyNow) {
           await _applyProfileInternal(next, autoStart: true);

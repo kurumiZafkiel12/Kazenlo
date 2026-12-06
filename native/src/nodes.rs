@@ -33,23 +33,16 @@ pub fn fetch_subscription(input: &str) -> Result<JsonValue, String> {
 }
 
 fn process_import(raw: &str, existing_yaml: Option<&str>) -> Result<JsonValue, String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err("输入内容为空。".into());
     }
 
-    // 1. If the input is already a full Mihomo/Clash YAML profile, normalize & return it directly
+    // 1. If the input is already a full Mihomo/Clash YAML profile, preserve original text safely
+    // (avoids breaking airport YAML anchors/comments/merge keys during round-trip serialization)
     if looks_like_mihomo_yaml(trimmed) {
-        let mut doc: YamlValue =
-            serde_yaml::from_str(trimmed).map_err(|e| format!("YAML 解析失败：{e}"))?;
-        ensure_controller_and_port(&mut doc);
-        let proxy_count = doc
-            .get("proxies")
-            .and_then(YamlValue::as_sequence)
-            .map(|s| s.len())
-            .unwrap_or(0);
-        let yaml_out =
-            serde_yaml::to_string(&doc).map_err(|e| format!("YAML 序列化失败：{e}"))?;
+        let yaml_out = ensure_yaml_text_headers(trimmed);
+        let proxy_count = count_yaml_proxies(&yaml_out);
         return Ok(json!({
             "yaml": yaml_out,
             "added": proxy_count,
@@ -66,17 +59,10 @@ fn process_import(raw: &str, existing_yaml: Option<&str>) -> Result<JsonValue, S
     };
 
     // Check again in case Base64 decoded into a Mihomo YAML
-    if looks_like_mihomo_yaml(lines_text.trim()) {
-        let mut doc: YamlValue = serde_yaml::from_str(lines_text.trim())
-            .map_err(|e| format!("解码后的 YAML 无效：{e}"))?;
-        ensure_controller_and_port(&mut doc);
-        let proxy_count = doc
-            .get("proxies")
-            .and_then(YamlValue::as_sequence)
-            .map(|s| s.len())
-            .unwrap_or(0);
-        let yaml_out =
-            serde_yaml::to_string(&doc).map_err(|e| format!("YAML 序列化失败：{e}"))?;
+    let decoded_trimmed = lines_text.trim_start_matches('\u{feff}').trim();
+    if looks_like_mihomo_yaml(decoded_trimmed) {
+        let yaml_out = ensure_yaml_text_headers(decoded_trimmed);
+        let proxy_count = count_yaml_proxies(&yaml_out);
         return Ok(json!({
             "yaml": yaml_out,
             "added": proxy_count,
@@ -123,6 +109,44 @@ fn looks_like_mihomo_yaml(text: &str) -> bool {
             || t.starts_with("mixed-port:")
             || t.starts_with("rules:")
     })
+}
+
+fn ensure_yaml_text_headers(text: &str) -> String {
+    let has_port = text.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("mixed-port:") || t.starts_with("port:") || t.starts_with("socks-port:")
+    });
+    let has_ctrl = text.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("external-controller:")
+            && t.split_once(':')
+                .map(|(_, v)| !v.trim().trim_matches('"').trim_matches('\'').is_empty())
+                .unwrap_or(false)
+    });
+    let mut prefix = String::new();
+    if !has_port {
+        prefix.push_str("mixed-port: 7890\n");
+    }
+    if !has_ctrl {
+        prefix.push_str("external-controller: 127.0.0.1:9090\n");
+    }
+    if prefix.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{prefix}{text}")
+    }
+}
+
+fn count_yaml_proxies(text: &str) -> usize {
+    if let Ok(doc) = serde_yaml::from_str::<YamlValue>(text)
+        && let Some(seq) = doc.get("proxies").and_then(YamlValue::as_sequence)
+    {
+        return seq.len();
+    }
+    // Fallback heuristic if YAML has non-standard merge keys
+    text.lines()
+        .filter(|l| l.trim_start().starts_with("- {name:") || l.trim_start().starts_with("- name:"))
+        .count()
 }
 
 fn ensure_controller_and_port(doc: &mut YamlValue) {

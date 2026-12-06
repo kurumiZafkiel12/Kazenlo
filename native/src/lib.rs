@@ -76,6 +76,7 @@ fn looks_like_yaml(text: &str) -> bool {
 }
 
 fn parse(text: &str) -> Result<Value, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if looks_like_yaml(text) {
         return parse_yaml(text);
     }

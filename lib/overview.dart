@@ -157,18 +157,40 @@ class Overview extends StatelessWidget {
                                 : (values) =>
                                       unawaited(model.setRouteMode(values.single)),
                           ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
+                          Wrap(
+                            spacing: 16,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Text('Windows 系统代理', style: theme.bodyMedium),
-                              const SizedBox(width: 8),
-                              Switch(
-                                value: model.systemProxy,
-                                onChanged: model.busy
-                                    ? null
-                                    : (val) => unawaited(
-                                        model.setSystemProxy(val),
-                                      ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('Windows 系统代理', style: theme.bodyMedium),
+                                  const SizedBox(width: 8),
+                                  Switch(
+                                    value: model.systemProxy,
+                                    onChanged: model.busy
+                                        ? null
+                                        : (val) => unawaited(
+                                            model.setSystemProxy(val),
+                                          ),
+                                  ),
+                                ],
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('TUN 虚拟网卡', style: theme.bodyMedium),
+                                  const SizedBox(width: 8),
+                                  Switch(
+                                    value: model.tunEnabled,
+                                    onChanged: model.busy
+                                        ? null
+                                        : (val) => unawaited(
+                                            model.setTunMode(val),
+                                          ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
