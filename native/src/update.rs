@@ -225,22 +225,22 @@ mod tests {
     #[test]
     fn verifies_and_extracts_official_windows_archive() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../vendor/avenroute-0.0.6-windows-x86_64.zip");
-        let archive = fs::read(source).expect("Pinned AvenRoute 0.0.6 archive missing.");
+            .join("../vendor/avenroute-0.1.0-windows-x86_64.zip");
+        let archive = fs::read(source).expect("Pinned AvenRoute 0.1.0 archive missing.");
         let directory =
             std::env::temp_dir().join(format!("kazenlo-release-test-{}", std::process::id()));
         let size = archive.len();
         assert!(
-            stage_verified(archive.clone(), size, "wrong-digest", &directory, "0.0.6").is_err()
+            stage_verified(archive.clone(), size, "wrong-digest", &directory, "0.1.0").is_err()
         );
         assert!(!directory.exists());
         for _ in 0..2 {
             let staged = stage_verified(
                 archive.clone(),
                 size,
-                "90d19e2a9d553d370b153de7e5095305309ead9d155e141499ee0bbe1b9cb2be",
+                "1eab93095aeeaca7217d64a97b80b98fecb5890b58be510fe0e42a5e072e8cf2",
                 &directory,
-                "0.0.6",
+                "0.1.0",
             )
             .unwrap();
             let path = staged["path"].as_str().unwrap();

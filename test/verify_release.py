@@ -3,11 +3,27 @@ import ctypes
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 
 
+def detect_baseline_version() -> str:
+    app_model = Path(__file__).resolve().parent.parent / "lib" / "app_model.dart"
+    text = app_model.read_text(encoding="utf-8")
+    match = re.search(r"static\s+const\s+baseline\s*=\s*'(\d+\.\d+\.\d+)'", text)
+    if not match:
+        raise RuntimeError(f"Could not detect baseline core version from {app_model}")
+    return match.group(1)
+
+
+if len(sys.argv) < 3:
+    print("Usage: verify_release.py <kazenlo_native.dll> <reference_avenroute.exe> [expected_version]")
+    sys.exit(2)
+
 dll, reference = map(lambda item: Path(item).resolve(), sys.argv[1:3])
+expected_version = sys.argv[3] if len(sys.argv) >= 4 else detect_baseline_version()
+
 native = ctypes.CDLL(str(dll))
 native.kazenlo_release.argtypes = [ctypes.c_char_p]
 native.kazenlo_release.restype = ctypes.c_void_p
@@ -28,9 +44,18 @@ def stage(version, folder):
 
 
 with tempfile.TemporaryDirectory(prefix="kazenlo-update-") as folder:
-    assert stage("0.0.1", folder) == {"available": False, "version": "0.0.1"}
+    up_to_date = stage(expected_version, folder)
+    assert up_to_date == {"available": False, "version": expected_version}, (
+        f"Expected up-to-date for {expected_version}, got {up_to_date}"
+    )
     candidate = stage("0.0.0", folder)
-    assert candidate["available"] and candidate["version"] == "0.0.1"
-    assert hashlib.sha256(Path(candidate["path"]).read_bytes()).digest() == hashlib.sha256(reference.read_bytes()).digest()
-    print("PASS: GitHub release check, actual download, SHA-256, Windows x64 extraction")
-
+    assert candidate["available"] and candidate["version"] == expected_version, (
+        f"Expected update to {expected_version}, got {candidate}"
+    )
+    assert (
+        hashlib.sha256(Path(candidate["path"]).read_bytes()).digest()
+        == hashlib.sha256(reference.read_bytes()).digest()
+    ), "Downloaded binary SHA-256 did not match reference binary"
+    print(
+        f"PASS: GitHub release check (v{expected_version}), actual download, SHA-256, Windows x64 extraction"
+    )

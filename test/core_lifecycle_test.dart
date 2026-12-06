@@ -161,6 +161,13 @@ void main() {
         model.proxyGroups.any((g) => g.name == 'SubProxy'),
         isTrue,
       );
+      expect(model.profiles.length, greaterThanOrEqualTo(1));
+
+      // Verify TUN false-positive fix: without wintun.dll, tunEnabled must stay false
+      await model.setTunMode(true);
+      expect(model.tunEnabled, isFalse);
+      expect(model.applyFailure, contains('TUN'));
+      expect(model.running, isTrue);
     },
   );
 }

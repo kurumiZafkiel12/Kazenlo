@@ -46,6 +46,8 @@ class CoreProcess {
   String? socks;
   String? http;
   String? apiUrl;
+  String? tunDevice;
+  String? tunError;
   String? error;
   _CoreRun? _current;
   bool get hasProcess => _current != null;
@@ -60,6 +62,29 @@ class CoreProcess {
     return raw;
   }
 
+  /// Wait until the core confirms TUN adapter readiness or reports TUN disabled.
+  Future<bool> waitForTunReady({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final run = _current;
+    if (run == null || phase != CorePhase.running) return false;
+    if (run.tunDevice != null) return true;
+    if (run.tunError != null) return false;
+    try {
+      await Future.any<void>([
+        run.tunSettled.future,
+        run.exited.future,
+      ]).timeout(timeout);
+    } on TimeoutException {
+      // Timed out waiting for TUN adapter startup
+    }
+    if (_current != run) return false;
+    tunDevice = run.tunDevice;
+    tunError = run.tunError;
+    changed();
+    return run.tunDevice != null;
+  }
+
   Future<void> launch(
     File executable,
     File snapshot,
@@ -68,6 +93,8 @@ class CoreProcess {
   ) async {
     if (_current != null) throw StateError('上一个内核尚未退出。');
     phase = CorePhase.starting;
+    tunDevice = null;
+    tunError = null;
     error = null;
     changed();
     _CoreRun? run;
@@ -87,7 +114,7 @@ class CoreProcess {
           (_) => throw const FormatException('内核启动后退出。'),
         ),
       ]).timeout(const Duration(seconds: 8));
-      // Give AvenRoute a brief moment to emit all listener lines (MIXED/SOCKS5/HTTP/API)
+      // Give AvenRoute a brief moment to emit all listener lines (MIXED/SOCKS5/HTTP/API/TUN)
       await Future<void>.delayed(const Duration(milliseconds: 90));
       if (_current != run || !native.alive(process.pid)) {
         throw const FormatException('内核未能保持运行。');
@@ -99,6 +126,8 @@ class CoreProcess {
       socks = run.socks;
       http = run.http;
       apiUrl = run.apiUrl;
+      tunDevice = run.tunDevice;
+      tunError = run.tunError;
       phase = CorePhase.running;
       changed();
     } catch (failure) {
@@ -138,6 +167,17 @@ class CoreProcess {
         if (source == LogSource.stderr) {
           if (run.stderr.length == 20) run.stderr.removeAt(0);
           run.stderr.add(line);
+          const tunMarker = 'TUN disabled:';
+          final markerIndex = line.indexOf(tunMarker);
+          if (markerIndex >= 0) {
+            run.tunError = line.substring(markerIndex + tunMarker.length).trim();
+            if (_current == run) {
+              tunError = run.tunError;
+              tunDevice = null;
+              changed();
+            }
+            if (!run.tunSettled.isCompleted) run.tunSettled.complete();
+          }
           continue;
         }
         if (line.startsWith('AvenRoute ')) run.banner = line;
@@ -147,6 +187,15 @@ class CoreProcess {
           run.http = line.substring(13).trim();
         }
         if (line.startsWith('API ')) run.apiUrl = line.substring(4).trim();
+        if (line.startsWith('TUN ')) {
+          run.tunDevice = line.substring(4).trim();
+          if (_current == run) {
+            tunDevice = run.tunDevice;
+            tunError = null;
+            changed();
+          }
+          if (!run.tunSettled.isCompleted) run.tunSettled.complete();
+        }
         final hasInbound =
             run.mixed != null || run.socks != null || run.http != null;
         final apiReady = !run.expectApi || run.apiUrl != null;
@@ -174,6 +223,8 @@ class CoreProcess {
       socks = null;
       http = null;
       apiUrl = null;
+      tunDevice = null;
+      tunError = null;
       if (phase == CorePhase.running && !run.expectedExit) {
         phase = CorePhase.failed;
         error = '内核意外退出（退出码 $code）。';
@@ -181,6 +232,7 @@ class CoreProcess {
         changed();
       }
     }
+    if (!run.tunSettled.isCompleted) run.tunSettled.complete();
     run.exited.complete();
   }
 
@@ -205,6 +257,8 @@ class CoreProcess {
         rethrow;
       }
     }
+    tunDevice = null;
+    tunError = null;
     phase = CorePhase.stopped;
     error = null;
     changed();
@@ -231,6 +285,7 @@ class _CoreRun {
   final Process process;
   final bool expectApi;
   final ready = Completer<void>();
+  final tunSettled = Completer<void>();
   final exited = Completer<void>();
   final stdoutDone = Completer<void>();
   final stderrDone = Completer<void>();
@@ -241,4 +296,6 @@ class _CoreRun {
   String? socks;
   String? http;
   String? apiUrl;
+  String? tunDevice;
+  String? tunError;
 }

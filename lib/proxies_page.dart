@@ -1,17 +1,14 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 
 import 'app_model.dart';
 import 'clash_api.dart';
-import 'native.dart';
+import 'main.dart' show Destination;
 import 'theme.dart';
 
 class ProxiesPage extends StatefulWidget {
-  const ProxiesPage(this.model, {super.key});
+  const ProxiesPage(this.model, this.visit, {super.key});
   final AppModel model;
+  final void Function(Destination) visit;
 
   @override
   State<ProxiesPage> createState() => _ProxiesPageState();
@@ -19,118 +16,10 @@ class ProxiesPage extends StatefulWidget {
 
 class _ProxiesPageState extends State<ProxiesPage> {
   String? _selectedGroup;
+  String _search = '';
+  var _showSearch = false;
 
   AppModel get model => widget.model;
-
-  Future<void> _showSubDialog() async {
-    final ctrl = TextEditingController();
-    final url = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('从订阅链接导入'),
-        content: SizedBox(
-          width: 480,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('支持 Clash / Mihomo YAML 订阅链接，或通用 Base64 节点订阅链接。'),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                autofocus: true,
-                style: Desk.mono,
-                decoration: const InputDecoration(
-                  labelText: '订阅 URL',
-                  hintText: 'https://example.com/subscribe?token=...',
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, ctrl.text.trim()),
-            child: const Text('拉取并应用'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-    if (url != null && url.isNotEmpty) {
-      await model.importSubscriptionUrl(url, applyNow: true);
-    }
-  }
-
-  Future<void> _showLinksDialog() async {
-    final ctrl = TextEditingController();
-    final raw = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('粘贴节点链接或 YAML'),
-        content: SizedBox(
-          width: 540,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '支持多行粘贴 vless://、vmess://、trojan://、ss://、hysteria2://、tuic://、socks5://，或 Base64 订阅内容 / Mihomo YAML。',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                autofocus: true,
-                style: Desk.mono,
-                minLines: 6,
-                maxLines: 12,
-                decoration: const InputDecoration(
-                  labelText: '节点链接 / Base64 / YAML',
-                  alignLabelWithHint: true,
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, ctrl.text),
-            child: const Text('导入并应用'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-    if (raw != null && raw.trim().isNotEmpty) {
-      await model.importNodes(raw, applyNow: true);
-    }
-  }
-
-  Future<void> _importYamlFile() async {
-    try {
-      final path = await NativeCore.chooseFile();
-      if (path == null || !mounted) return;
-      final source = utf8.decode(await File(path).readAsBytes());
-      await model.importNodes(
-        source,
-        profileName: p.basename(path),
-        applyNow: true,
-      );
-    } catch (error) {
-      if (mounted) {
-        model.proxyMessage = '导入文件失败：$error';
-        setState(() {});
-      }
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -144,6 +33,16 @@ class _ProxiesPageState extends State<ProxiesPage> {
         orElse: () => groups.first,
       );
     }
+
+    final query = _search.trim().toLowerCase();
+    final visibleMembers = activeGroup == null
+        ? const <String>[]
+        : activeGroup.all
+              .where(
+                (member) =>
+                    query.isEmpty || member.toLowerCase().contains(query),
+              )
+              .toList(growable: false);
 
     final errorBanner = model.applyFailure;
 
@@ -162,30 +61,50 @@ class _ProxiesPageState extends State<ProxiesPage> {
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  FilledButton.icon(
-                    onPressed: model.busy ? null : _showSubDialog,
-                    icon: const Icon(Icons.cloud_download_outlined, size: 17),
-                    label: const Text('订阅链接导入'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: model.busy ? null : _showLinksDialog,
-                    icon: const Icon(Icons.add_link_rounded, size: 17),
-                    label: const Text('粘贴节点'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: model.busy ? null : _importYamlFile,
-                    icon: const Icon(Icons.file_open_outlined, size: 17),
-                    label: const Text('导入 YAML'),
-                  ),
+                  if (_showSearch)
+                    SizedBox(
+                      width: 200,
+                      child: TextField(
+                        autofocus: true,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: '筛选节点…',
+                          prefixIcon: const Icon(Icons.search, size: 17),
+                          suffixIcon: IconButton(
+                            tooltip: '关闭筛选',
+                            icon: const Icon(Icons.close, size: 16),
+                            onPressed: () => setState(() {
+                              _search = '';
+                              _showSearch = false;
+                            }),
+                          ),
+                        ),
+                        onChanged: (value) => setState(() => _search = value),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      tooltip: '搜索节点',
+                      onPressed: groups.isEmpty
+                          ? null
+                          : () => setState(() => _showSearch = true),
+                      icon: const Icon(Icons.search_rounded, size: 20),
+                    ),
                   if (activeGroup != null)
-                    OutlinedButton.icon(
+                    FilledButton.icon(
                       onPressed: model.testingDelays
                           ? null
                           : () => model.testGroupDelays(activeGroup!.name),
                       icon: const Icon(Icons.bolt_rounded, size: 17),
                       label: Text(model.testingDelays ? '测速中…' : '测速'),
                     ),
+                  IconButton(
+                    tooltip: '刷新节点状态',
+                    onPressed: model.running ? model.refreshRuntimeState : null,
+                    icon: const Icon(Icons.refresh_rounded, size: 20),
+                  ),
                 ],
               ),
             ],
@@ -223,11 +142,28 @@ class _ProxiesPageState extends State<ProxiesPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('尚未导入节点或内核未启动', style: theme.titleMedium),
+                    Text('内核尚未运行', style: theme.titleMedium),
                     const SizedBox(height: 6),
                     Text(
-                      '点击右上角「订阅链接导入」「粘贴节点」或「导入 YAML」，导入后会自动启动 AvenRoute 内核并展示策略组。',
+                      '请先在「配置」页导入订阅链接或切换配置文件，或在「概览」页启动内核。',
                       style: theme.bodySmall,
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () => widget.visit(Destination.config),
+                          icon: const Icon(Icons.layers_outlined, size: 17),
+                          label: const Text('前往配置页导入订阅'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: model.busy ? null : model.toggleCore,
+                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                          label: const Text('启动内核'),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -237,14 +173,27 @@ class _ProxiesPageState extends State<ProxiesPage> {
             Panel(
               child: Padding(
                 padding: const EdgeInsets.all(22),
-                child: Text(
-                  '当前配置（${model.applied.name}）还没有策略组。请点击上方「订阅链接导入」或「导入 YAML」导入你的机场订阅。',
-                  style: theme.bodyMedium,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('当前配置没有策略组', style: theme.titleMedium),
+                    const SizedBox(height: 6),
+                    Text(
+                      '当前生效配置「${model.applied.name}」不包含代理策略组。请前往「配置」页导入机场订阅或 YAML 配置。',
+                      style: theme.bodySmall,
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: () => widget.visit(Destination.config),
+                      icon: const Icon(Icons.layers_outlined, size: 17),
+                      label: const Text('前往配置页'),
+                    ),
+                  ],
                 ),
               ),
             )
           else ...[
-            // Horizontal pill tab bar for proxy groups (like FlClash / Clash)
+            // Horizontal pill tab bar for proxy groups (FlClash / Clash Verge style)
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -260,13 +209,29 @@ class _ProxiesPageState extends State<ProxiesPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            if (activeGroup != null)
+            if (activeGroup != null) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '${activeGroup.type} · 当前：${activeGroup.now ?? "未选择"}',
+                    style: theme.bodySmall,
+                  ),
+                  Text(
+                    '共 ${visibleMembers.length} 个节点',
+                    style: theme.bodySmall,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
               Wrap(
                 spacing: 12,
                 runSpacing: 12,
                 children: [
-                  for (final member in activeGroup.all)
+                  for (final member in visibleMembers)
                     _NodeCard(
                       name: member,
                       type: _prettyType(model.proxies[member]?.type ?? 'Node'),
@@ -278,6 +243,7 @@ class _ProxiesPageState extends State<ProxiesPage> {
                     ),
                 ],
               ),
+            ],
           ],
         ],
       ),

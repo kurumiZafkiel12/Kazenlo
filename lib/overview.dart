@@ -138,35 +138,40 @@ class Overview extends StatelessWidget {
                         alignment: WrapAlignment.spaceBetween,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          SegmentedButton<String>(
-                            segments: const [
-                              ButtonSegment(value: 'rule', label: Text('规则模式')),
-                              ButtonSegment(
-                                value: 'global',
-                                label: Text('全局代理'),
-                              ),
-                              ButtonSegment(
-                                value: 'direct',
-                                label: Text('全局直连'),
-                              ),
-                            ],
-                            selected: {model.routeMode},
-                            showSelectedIcon: false,
-                            onSelectionChanged: model.busy
-                                ? null
-                                : (values) =>
-                                      unawaited(model.setRouteMode(values.single)),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SegmentedButton<String>(
+                              segments: const [
+                                ButtonSegment(value: 'rule', label: Text('规则')),
+                                ButtonSegment(
+                                  value: 'global',
+                                  label: Text('全局'),
+                                ),
+                                ButtonSegment(
+                                  value: 'direct',
+                                  label: Text('直连'),
+                                ),
+                              ],
+                              selected: {model.routeMode},
+                              showSelectedIcon: false,
+                              onSelectionChanged: model.busy
+                                  ? null
+                                  : (values) => unawaited(
+                                      model.setRouteMode(values.single),
+                                    ),
+                            ),
                           ),
                           Wrap(
                             spacing: 16,
                             runSpacing: 8,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Text('Windows 系统代理', style: theme.bodyMedium),
-                                  const SizedBox(width: 8),
+                                  Text('系统代理', style: theme.bodyMedium),
                                   Switch(
                                     value: model.systemProxy,
                                     onChanged: model.busy
@@ -177,11 +182,12 @@ class Overview extends StatelessWidget {
                                   ),
                                 ],
                               ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Text('TUN 虚拟网卡', style: theme.bodyMedium),
-                                  const SizedBox(width: 8),
+                                  Text('TUN 网卡', style: theme.bodyMedium),
                                   Switch(
                                     value: model.tunEnabled,
                                     onChanged: model.busy

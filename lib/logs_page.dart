@@ -163,6 +163,17 @@ class _LogsPageState extends State<LogsPage> {
                   child: Text(_copyFeedback ?? '复制结果'),
                 ),
               ),
+              OutlinedButton.icon(
+                onPressed: entries.isEmpty
+                    ? null
+                    : () => _copy(
+                        entries.length > 50
+                            ? entries.sublist(entries.length - 50)
+                            : entries,
+                      ),
+                icon: const Icon(Icons.bug_report_outlined, size: 16),
+                label: const Text('复制最近50行诊断'),
+              ),
             ],
           ),
           const SizedBox(height: 12),

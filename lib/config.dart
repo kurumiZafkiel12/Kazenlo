@@ -42,6 +42,53 @@ class Profile {
   int get hashCode => Object.hash(name, text);
 }
 
+class StoredProfile {
+  const StoredProfile({
+    required this.id,
+    required this.name,
+    required this.text,
+    this.sourceUrl,
+    this.updatedAt,
+  });
+
+  factory StoredProfile.fromJson(Map<dynamic, dynamic> data) => StoredProfile(
+    id: data['id'] as String,
+    name: data['name'] as String,
+    text: data['text'] as String,
+    sourceUrl: data['sourceUrl'] as String?,
+    updatedAt: data['updatedAt'] as String?,
+  );
+
+  final String id;
+  final String name;
+  final String text;
+  final String? sourceUrl;
+  final String? updatedAt;
+
+  Profile toProfile() => Profile(name, text);
+
+  StoredProfile copyWith({
+    String? name,
+    String? text,
+    String? sourceUrl,
+    String? updatedAt,
+  }) => StoredProfile(
+    id: id,
+    name: name ?? this.name,
+    text: text ?? this.text,
+    sourceUrl: sourceUrl ?? this.sourceUrl,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'text': text,
+    if (sourceUrl != null) 'sourceUrl': sourceUrl,
+    if (updatedAt != null) 'updatedAt': updatedAt,
+  };
+}
+
 class ParsedConfig {
   ParsedConfig.fromMap(Map<String, dynamic> map)
     : isYaml = map['format'] == 'yaml',

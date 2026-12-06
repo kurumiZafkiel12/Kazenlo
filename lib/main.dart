@@ -55,8 +55,8 @@ class Kazenlo extends StatelessWidget {
 
 enum Destination {
   overview('概览', Icons.space_dashboard_outlined),
-  proxies('节点', Icons.hub_outlined),
-  config('配置', Icons.tune_rounded),
+  proxies('代理', Icons.hub_outlined),
+  config('配置', Icons.layers_outlined),
   logs('日志', Icons.subject_rounded);
 
   const Destination(this.label, this.icon);
@@ -99,8 +99,8 @@ class _ShellState extends State<Shell> {
                   excluding: page != destination,
                   child: switch (page) {
                     Destination.overview => Overview(widget.model, visit),
-                    Destination.proxies => ProxiesPage(widget.model),
-                    Destination.config => ConfigPage(widget.model),
+                    Destination.proxies => ProxiesPage(widget.model, visit),
+                    Destination.config => ConfigPage(widget.model, visit),
                     Destination.logs => LogsPage(
                       widget.model,
                       active: destination == page,
@@ -115,7 +115,7 @@ class _ShellState extends State<Shell> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Container(
-                width: wide ? 208 : 60,
+                width: wide ? 216 : 60,
                 decoration: BoxDecoration(
                   color: colors.rail,
                   border: Border(right: BorderSide(color: colors.line)),
@@ -130,7 +130,7 @@ class _ShellState extends State<Shell> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Padding(
-                      padding: EdgeInsets.only(left: wide ? 10 : 0, bottom: 27),
+                      padding: EdgeInsets.only(left: wide ? 6 : 0, bottom: 27),
                       child: Row(
                         mainAxisAlignment: wide
                             ? MainAxisAlignment.start
@@ -144,60 +144,74 @@ class _ShellState extends State<Shell> {
                           ),
                           if (wide) ...[
                             const SizedBox(width: 9),
-                            Text(
-                              'Kazenlo',
-                              style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w700,
-                                color: colors.ink,
-                                letterSpacing: -.45,
+                            Expanded(
+                              child: Text(
+                                'Kazenlo',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.ink,
+                                  letterSpacing: -.45,
+                                ),
                               ),
                             ),
                           ],
                         ],
                       ),
                     ),
-                    for (final page in Destination.values)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 5),
-                        child: Semantics(
-                          selected: destination == page,
-                          child: Tooltip(
-                            message: wide ? '' : page.label,
-                            child: TextButton(
-                              onPressed: () => visit(page),
-                              style: TextButton.styleFrom(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: wide ? 12 : 0,
-                                ),
-                                foregroundColor: destination == page
-                                    ? colors.accent
-                                    : colors.ink,
-                                backgroundColor: destination == page
-                                    ? colors.selection
-                                    : null,
-                                alignment: wide
-                                    ? Alignment.centerLeft
-                                    : Alignment.center,
-                              ),
-                              child: wide
-                                  ? Row(
-                                      children: [
-                                        Icon(page.icon, size: 19),
-                                        const SizedBox(width: 11),
-                                        Flexible(child: Text(page.label)),
-                                      ],
-                                    )
-                                  : Icon(
-                                      page.icon,
-                                      size: 20,
-                                      semanticLabel: page.label,
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final page in Destination.values)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 5),
+                                child: Semantics(
+                                  selected: destination == page,
+                                  child: Tooltip(
+                                    message: wide ? '' : page.label,
+                                    child: TextButton(
+                                      onPressed: () => visit(page),
+                                      style: TextButton.styleFrom(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: wide ? 12 : 0,
+                                        ),
+                                        foregroundColor: destination == page
+                                            ? colors.accent
+                                            : colors.ink,
+                                        backgroundColor: destination == page
+                                            ? colors.selection
+                                            : null,
+                                        alignment: wide
+                                            ? Alignment.centerLeft
+                                            : Alignment.center,
+                                      ),
+                                      child: wide
+                                          ? Row(
+                                              children: [
+                                                Icon(page.icon, size: 19),
+                                                const SizedBox(width: 11),
+                                                Flexible(
+                                                  child: Text(page.label),
+                                                ),
+                                              ],
+                                            )
+                                          : Icon(
+                                              page.icon,
+                                              size: 20,
+                                              semanticLabel: page.label,
+                                            ),
                                     ),
-                            ),
-                          ),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                    const Spacer(),
+                    ),
                     const Divider(),
                     const SizedBox(height: 7),
                     PopupMenuButton<ThemeMode>(

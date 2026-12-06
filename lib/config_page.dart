@@ -6,12 +6,14 @@ import 'package:path/path.dart' as p;
 
 import 'app_model.dart';
 import 'config.dart';
+import 'main.dart' show Destination;
 import 'native.dart';
 import 'theme.dart';
 
 class ConfigPage extends StatefulWidget {
-  const ConfigPage(this.model, {super.key});
+  const ConfigPage(this.model, this.visit, {super.key});
   final AppModel model;
+  final void Function(Destination) visit;
 
   @override
   State<ConfigPage> createState() => _ConfigPageState();
@@ -20,10 +22,12 @@ class ConfigPage extends StatefulWidget {
 class _ConfigPageState extends State<ConfigPage> {
   static const _maxConfigBytes = 8 * 1024 * 1024;
   late final TextEditingController _raw;
+  final _subUrlCtrl = TextEditingController();
   RuleTable? _table;
   ParsedConfig? _yamlSummary;
   var _source = true;
   var _editorGeneration = 0;
+  var _showEditor = false;
   String? _fileMessage;
 
   AppModel get model => widget.model;
@@ -63,7 +67,69 @@ class _ConfigPageState extends State<ConfigPage> {
   @override
   void dispose() {
     _raw.dispose();
+    _subUrlCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _importSubscriptionFromBar() async {
+    final url = _subUrlCtrl.text.trim();
+    if (url.isEmpty) {
+      setState(() => _fileMessage = '请输入订阅链接 URL（http:// 或 https://）。');
+      return;
+    }
+    setState(() => _fileMessage = null);
+    await model.importSubscriptionUrl(url, applyNow: true);
+    if (mounted && model.applyFailure == null) {
+      _subUrlCtrl.clear();
+    }
+  }
+
+  Future<void> _showLinksDialog() async {
+    final ctrl = TextEditingController();
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('粘贴节点链接或配置'),
+        content: SizedBox(
+          width: 540,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '支持多行粘贴 vless://、vmess://、trojan://、ss://、hysteria2://、tuic://、socks5://，或 Base64 订阅内容 / Mihomo YAML。',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                style: Desk.mono,
+                minLines: 6,
+                maxLines: 12,
+                decoration: const InputDecoration(
+                  labelText: '节点链接 / Base64 / YAML',
+                  alignLabelWithHint: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, ctrl.text),
+            child: const Text('导入并应用'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (raw != null && raw.trim().isNotEmpty) {
+      await model.importNodes(raw, applyNow: true);
+    }
   }
 
   Future<bool> _discardConfirmed() async {
@@ -95,6 +161,7 @@ class _ConfigPageState extends State<ConfigPage> {
       _syncParsed(profile.text);
       _editorGeneration++;
       _fileMessage = null;
+      _showEditor = true;
     });
   }
 
@@ -106,7 +173,7 @@ class _ConfigPageState extends State<ConfigPage> {
     if (await _discardConfirmed() && mounted) _replace(model.exampleToml);
   }
 
-  Future<void> _import() async {
+  Future<void> _importLocalFile() async {
     try {
       final path = await NativeCore.chooseFile();
       if (path == null || !mounted) return;
@@ -115,8 +182,13 @@ class _ConfigPageState extends State<ConfigPage> {
         throw const FormatException('配置文件大小不能超过 8 MiB。');
       }
       final source = utf8.decode(await input.readAsBytes());
-      if (mounted && await _discardConfirmed() && mounted) {
-        _replace(Profile(p.basename(path), source));
+      final name = p.basename(path);
+      if (name.toLowerCase().endsWith('.toml')) {
+        if (mounted && await _discardConfirmed() && mounted) {
+          _replace(Profile(name, source));
+        }
+      } else {
+        await model.importNodes(source, profileName: name, applyNow: true);
       }
     } catch (error) {
       if (mounted) setState(() => _fileMessage = '导入失败。$error');
@@ -125,7 +197,8 @@ class _ConfigPageState extends State<ConfigPage> {
 
   Future<void> _export() async {
     final candidate = model.draft;
-    final defaultName = candidate.name.endsWith('.yaml') ||
+    final defaultName =
+        candidate.name.endsWith('.yaml') ||
             candidate.name.endsWith('.yml') ||
             candidate.name.endsWith('.toml')
         ? candidate.name
@@ -155,7 +228,7 @@ class _ConfigPageState extends State<ConfigPage> {
       if (!value && _table == null) {
         _table = RuleTable.editable(model.native, _raw.text);
         if (_table == null) {
-          _fileMessage = 'Mihomo YAML 配置请在原文视图编辑（或在「节点」页进行图形化管理）。';
+          _fileMessage = 'Mihomo YAML 配置请在原文视图编辑。';
           return;
         }
         _editorGeneration++;
@@ -163,6 +236,11 @@ class _ConfigPageState extends State<ConfigPage> {
       _fileMessage = null;
       _source = value;
     });
+  }
+
+  static String _formatUpdated(String? iso) {
+    if (iso == null || iso.length < 16) return '刚刚';
+    return iso.substring(0, 16).replaceFirst('T', ' ');
   }
 
   @override
@@ -181,63 +259,75 @@ class _ConfigPageState extends State<ConfigPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const PageTitle('配置'),
-          const SizedBox(height: 19),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton(
-                onPressed: model.busy ? null : _exampleYaml,
-                child: const Text('新建 Mihomo YAML'),
-              ),
-              OutlinedButton(
-                onPressed: model.busy ? null : _exampleToml,
-                child: const Text('新建 TOML'),
-              ),
-              OutlinedButton.icon(
-                onPressed: model.busy ? null : _import,
-                icon: const Icon(Icons.file_open_outlined, size: 17),
-                label: const Text('导入 YAML / TOML'),
-              ),
-              OutlinedButton(
-                onPressed: model.busy ? null : _export,
-                child: const Text('导出配置'),
-              ),
-              OutlinedButton(
-                onPressed: model.busy || !model.dirty ? null : model.save,
-                child: const Text('保存'),
-              ),
-              FilledButton(
-                onPressed: model.busy || !model.unapplied ? null : model.apply,
-                child: const Text('校验并应用'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 11),
-          Semantics(
-            liveRegion: true,
-            child: Wrap(
-              spacing: 16,
-              runSpacing: 4,
-              children: [
-                Text('草稿  ${model.draft.name}', style: theme.bodySmall),
-                Text(
-                  model.dirty ? '未保存' : '已保存',
-                  style: theme.bodySmall?.copyWith(
-                    color: model.dirty ? colors.warn : colors.muted,
+          const SizedBox(height: 18),
+          // Clash Verge Rev style top subscription URL import bar
+          Panel(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _subUrlCtrl,
+                          enabled: !model.busy,
+                          style: Desk.mono,
+                          onSubmitted: (_) => _importSubscriptionFromBar(),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            labelText: '订阅链接 URL',
+                            hintText:
+                                '粘贴 Clash / Mihomo YAML 或 Base64 订阅链接，点击右侧导入',
+                            prefixIcon: Icon(
+                              Icons.cloud_download_outlined,
+                              size: 18,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      FilledButton.icon(
+                        onPressed: model.busy
+                            ? null
+                            : _importSubscriptionFromBar,
+                        icon: const Icon(Icons.download_rounded, size: 17),
+                        label: const Text('导入'),
+                      ),
+                    ],
                   ),
-                ),
-                Text(
-                  model.unapplied ? '未应用 · 当前 ${model.applied.name}' : '已应用',
-                  style: theme.bodySmall?.copyWith(
-                    color: model.unapplied ? colors.warn : colors.muted,
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: model.busy ? null : _showLinksDialog,
+                        icon: const Icon(Icons.add_link_rounded, size: 17),
+                        label: const Text('粘贴节点链接'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: model.busy ? null : _importLocalFile,
+                        icon: const Icon(Icons.file_open_outlined, size: 17),
+                        label: const Text('导入本地 YAML / TOML'),
+                      ),
+                      OutlinedButton(
+                        onPressed: model.busy ? null : _exampleYaml,
+                        child: const Text('新建 YAML'),
+                      ),
+                      OutlinedButton(
+                        onPressed: model.busy ? null : _exampleToml,
+                        child: const Text('新建 TOML'),
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           if (notice != null) ...[
-            const SizedBox(height: 9),
+            const SizedBox(height: 10),
             Semantics(
               liveRegion: true,
               child: SelectableText(
@@ -248,175 +338,285 @@ class _ConfigPageState extends State<ConfigPage> {
               ),
             ),
           ],
-          if (summary != null) ...[
-            const SizedBox(height: 14),
+          const SizedBox(height: 20),
+          // Saved profiles / subscriptions list
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(
+                  '已导入配置（${model.profiles.length}）',
+                  style: theme.titleMedium,
+                ),
+              ),
+              if (model.running && model.proxyGroups.isNotEmpty)
+                TextButton.icon(
+                  onPressed: () => widget.visit(Destination.proxies),
+                  icon: const Icon(Icons.hub_outlined, size: 16),
+                  label: const Text('前往代理页选节点'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (model.profiles.isEmpty)
             Panel(
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
+                padding: const EdgeInsets.all(18),
+                child: Text(
+                  '还没有保存的订阅或配置文件。请在上方输入框粘贴机场订阅链接，或点击「导入本地 YAML / TOML」。',
+                  style: theme.bodySmall,
                 ),
-                child: Wrap(
-                  spacing: 18,
-                  runSpacing: 6,
+              ),
+            )
+          else
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final item in model.profiles)
+                  _ProfileCard(
+                    profile: item,
+                    active: item.id == model.activeProfileId,
+                    busy: model.busy,
+                    updatedLabel: _formatUpdated(item.updatedAt),
+                    onSelect: () => model.switchProfile(item.id),
+                    onRefresh: item.sourceUrl == null
+                        ? null
+                        : () => model.refreshProfile(item.id),
+                    onEdit: () {
+                      setState(() => _showEditor = true);
+                      if (item.id != model.activeProfileId) {
+                        model.switchProfile(item.id);
+                      }
+                    },
+                    onDelete: () => model.deleteProfile(item.id),
+                  ),
+              ],
+            ),
+          const SizedBox(height: 22),
+          // Current active config summary + expandable raw editor
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Semantics(
+                header: true,
+                child: Text('当前配置编辑 · ${model.draft.name}', style: theme.titleMedium),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _showEditor = !_showEditor),
+                    icon: Icon(
+                      _showEditor ? Icons.expand_less : Icons.code_rounded,
+                      size: 17,
+                    ),
+                    label: Text(_showEditor ? '收起编辑器' : '编辑源码'),
+                  ),
+                  OutlinedButton(
+                    onPressed: model.busy ? null : _export,
+                    child: const Text('导出'),
+                  ),
+                  OutlinedButton(
+                    onPressed: model.busy || !model.dirty ? null : model.save,
+                    child: const Text('保存'),
+                  ),
+                  FilledButton(
+                    onPressed: model.busy || !model.unapplied
+                        ? null
+                        : model.apply,
+                    child: const Text('校验并应用'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Semantics(
+            liveRegion: true,
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 4,
+              children: [
+                Text(
+                  model.dirty ? '草稿未保存' : '已保存',
+                  style: theme.bodySmall?.copyWith(
+                    color: model.dirty ? colors.warn : colors.muted,
+                  ),
+                ),
+                Text(
+                  model.unapplied ? '未应用 · 当前运行 ${model.applied.name}' : '已应用',
+                  style: theme.bodySmall?.copyWith(
+                    color: model.unapplied ? colors.warn : colors.muted,
+                  ),
+                ),
+                if (summary != null) ...[
+                  Text('Mixed：${summary.mixedPort}', style: theme.bodySmall),
+                  Text('节点：${summary.proxyCount}', style: theme.bodySmall),
+                  Text('策略组：${summary.groupCount}', style: theme.bodySmall),
+                  Text('规则：${summary.ruleCount}', style: theme.bodySmall),
+                ],
+              ],
+            ),
+          ),
+          if (_showEditor) ...[
+            const SizedBox(height: 14),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('TOML 规则表格')),
+                  ButtonSegment(value: true, label: Text('YAML / TOML 原文')),
+                ],
+                selected: {_source},
+                showSelectedIcon: false,
+                onSelectionChanged: model.busy
+                    ? null
+                    : (values) => _selectSource(values.single),
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (_source) ...[
+              TextField(
+                controller: _raw,
+                readOnly: model.busy,
+                onChanged: (text) {
+                  _table = null;
+                  _fileMessage = null;
+                  try {
+                    final parsed = ParsedConfig.fromMap(
+                      model.native.parse(text),
+                    );
+                    _yamlSummary = parsed.isYaml ? parsed : null;
+                  } catch (_) {
+                    _yamlSummary = null;
+                  }
+                  model.edit(text);
+                },
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: '配置原文（支持 Mihomo YAML 与 Legacy TOML）',
+                  alignLabelWithHint: true,
+                ),
+                style: Desk.mono,
+                minLines: 14,
+                maxLines: 22,
+              ),
+            ] else if (config != null) ...[
+              KeyedSubtree(
+                key: ValueKey(_editorGeneration),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text('格式：Mihomo YAML', style: theme.bodySmall),
-                    Text('Mixed 端口：${summary.mixedPort}', style: theme.bodySmall),
-                    Text('模式：${summary.mode}', style: theme.bodySmall),
-                    Text('节点：${summary.proxyCount}', style: theme.bodySmall),
-                    Text('策略组：${summary.groupCount}', style: theme.bodySmall),
-                    Text('规则：${summary.ruleCount}', style: theme.bodySmall),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final width = constraints.maxWidth >= 650
+                            ? (constraints.maxWidth - 24) / 3
+                            : constraints.maxWidth >= 420
+                            ? (constraints.maxWidth - 12) / 2
+                            : constraints.maxWidth;
+                        return Wrap(
+                          spacing: 12,
+                          runSpacing: 13,
+                          children: [
+                            SizedBox(
+                              width: width,
+                              child: TextFormField(
+                                initialValue: config.socks,
+                                readOnly: model.busy,
+                                style: Desk.mono,
+                                decoration: const InputDecoration(
+                                  labelText: 'SOCKS5 监听地址',
+                                ),
+                                onChanged: (value) {
+                                  config.socks = value;
+                                  _editTable();
+                                },
+                              ),
+                            ),
+                            SizedBox(
+                              width: width,
+                              child: TextFormField(
+                                initialValue: config.http,
+                                readOnly: model.busy,
+                                style: Desk.mono,
+                                decoration: const InputDecoration(
+                                  labelText: 'HTTP CONNECT 监听地址',
+                                ),
+                                onChanged: (value) {
+                                  config.http = value;
+                                  _editTable();
+                                },
+                              ),
+                            ),
+                            SizedBox(
+                              width: width,
+                              child: _Dropdown(
+                                label: '默认动作',
+                                value: config.action,
+                                choices: actionLabels,
+                                changed: model.busy
+                                    ? null
+                                    : (value) {
+                                        config.action = value;
+                                        _editTable();
+                                      },
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 14,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Semantics(
+                              header: true,
+                              child: Text('分流规则', style: theme.titleMedium),
+                            ),
+                            Text(
+                              '从上到下匹配，第一条命中的规则生效。',
+                              style: theme.bodySmall,
+                            ),
+                          ],
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: model.busy
+                              ? null
+                              : () {
+                                  config.rules.add(
+                                    Rule(
+                                      'domain_suffix',
+                                      'example.invalid',
+                                      'reject',
+                                    ),
+                                  );
+                                  _editTable();
+                                },
+                          icon: const Icon(Icons.add, size: 16),
+                          label: const Text('添加规则'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 9),
+                    _ruleTable(config),
                   ],
                 ),
               ),
-            ),
-          ],
-          const SizedBox(height: 16),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(value: false, label: Text('TOML 规则表格')),
-                ButtonSegment(value: true, label: Text('YAML / TOML 原文')),
-              ],
-              selected: {_source},
-              showSelectedIcon: false,
-              onSelectionChanged: model.busy
-                  ? null
-                  : (values) => _selectSource(values.single),
-            ),
-          ),
-          const SizedBox(height: 14),
-          if (_source) ...[
-            TextField(
-              controller: _raw,
-              readOnly: model.busy,
-              onChanged: (text) {
-                _table = null;
-                _fileMessage = null;
-                try {
-                  final parsed = ParsedConfig.fromMap(model.native.parse(text));
-                  _yamlSummary = parsed.isYaml ? parsed : null;
-                } catch (_) {
-                  _yamlSummary = null;
-                }
-                model.edit(text);
-              },
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: const InputDecoration(
-                labelText: '配置原文（支持 Mihomo YAML 与 Legacy TOML）',
-                alignLabelWithHint: true,
-              ),
-              style: Desk.mono,
-              minLines: 16,
-              maxLines: 22,
-            ),
-          ] else if (config != null) ...[
-            KeyedSubtree(
-              key: ValueKey(_editorGeneration),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final width = constraints.maxWidth >= 650
-                          ? (constraints.maxWidth - 24) / 3
-                          : constraints.maxWidth >= 420
-                          ? (constraints.maxWidth - 12) / 2
-                          : constraints.maxWidth;
-                      return Wrap(
-                        spacing: 12,
-                        runSpacing: 13,
-                        children: [
-                          SizedBox(
-                            width: width,
-                            child: TextFormField(
-                              initialValue: config.socks,
-                              readOnly: model.busy,
-                              style: Desk.mono,
-                              decoration: const InputDecoration(
-                                labelText: 'SOCKS5 监听地址',
-                              ),
-                              onChanged: (value) {
-                                config.socks = value;
-                                _editTable();
-                              },
-                            ),
-                          ),
-                          SizedBox(
-                            width: width,
-                            child: TextFormField(
-                              initialValue: config.http,
-                              readOnly: model.busy,
-                              style: Desk.mono,
-                              decoration: const InputDecoration(
-                                labelText: 'HTTP CONNECT 监听地址',
-                              ),
-                              onChanged: (value) {
-                                config.http = value;
-                                _editTable();
-                              },
-                            ),
-                          ),
-                          SizedBox(
-                            width: width,
-                            child: _Dropdown(
-                              label: '默认动作',
-                              value: config.action,
-                              choices: actionLabels,
-                              changed: model.busy
-                                  ? null
-                                  : (value) {
-                                      config.action = value;
-                                      _editTable();
-                                    },
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 20),
-                  Wrap(
-                    spacing: 14,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    alignment: WrapAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Semantics(
-                            header: true,
-                            child: Text('分流规则', style: theme.titleMedium),
-                          ),
-                          Text('从上到下匹配，第一条命中的规则生效。', style: theme.bodySmall),
-                        ],
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: model.busy
-                            ? null
-                            : () {
-                                config.rules.add(
-                                  Rule(
-                                    'domain_suffix',
-                                    'example.invalid',
-                                    'reject',
-                                  ),
-                                );
-                                _editTable();
-                              },
-                        icon: const Icon(Icons.add, size: 16),
-                        label: const Text('添加规则'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 9),
-                  _ruleTable(config),
-                ],
-              ),
-            ),
+            ],
           ],
         ],
       ),
@@ -487,6 +687,126 @@ class _ConfigPageState extends State<ConfigPage> {
     final rule = config.rules.removeAt(index);
     config.rules.insert(index + step, rule);
     _editTable();
+  }
+}
+
+class _ProfileCard extends StatelessWidget {
+  const _ProfileCard({
+    required this.profile,
+    required this.active,
+    required this.busy,
+    required this.updatedLabel,
+    required this.onSelect,
+    required this.onRefresh,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final StoredProfile profile;
+  final bool active;
+  final bool busy;
+  final String updatedLabel;
+  final VoidCallback onSelect;
+  final VoidCallback? onRefresh;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Desk.of(context);
+    final theme = Theme.of(context).textTheme;
+    final isRemote = profile.sourceUrl != null;
+
+    return InkWell(
+      onTap: busy ? null : onSelect,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: 280,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: active ? colors.selection : colors.panel,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: active ? colors.accent : colors.line,
+            width: active ? 1.5 : 1,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isRemote ? Icons.cloud_done_outlined : Icons.description_outlined,
+                  size: 18,
+                  color: active ? colors.accent : colors.muted,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    profile.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colors.ink,
+                    ),
+                  ),
+                ),
+                if (active)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.accent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '使用中',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: colors.accent,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              isRemote ? '远程订阅 · 更新于 $updatedLabel' : '本地配置 · $updatedLabel',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.bodySmall,
+            ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (onRefresh != null)
+                  IconButton(
+                    tooltip: '刷新订阅',
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    onPressed: busy ? null : onRefresh,
+                  ),
+                IconButton(
+                  tooltip: '编辑源码',
+                  icon: const Icon(Icons.edit_outlined, size: 17),
+                  onPressed: busy ? null : onEdit,
+                ),
+                IconButton(
+                  tooltip: '删除配置',
+                  icon: const Icon(Icons.delete_outline, size: 17),
+                  onPressed: busy ? null : onDelete,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

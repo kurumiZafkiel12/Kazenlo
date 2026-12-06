@@ -31,7 +31,7 @@ class AppModel extends ChangeNotifier {
     core = CoreProcess(native, _onCoreChanged, _log);
   }
 
-  static const baseline = '0.0.6';
+  static const baseline = '0.1.0';
   static const logLimit = 1500;
   final NativeCore native;
   final Directory data;
@@ -43,12 +43,14 @@ class AppModel extends ChangeNotifier {
   late Profile saved;
   late Profile draft;
   late Profile applied;
+  List<StoredProfile> profiles = [];
+  String? activeProfileId;
+  Map<String, String> selectedProxies = {};
   ThemeMode theme = ThemeMode.system;
   var version = baseline;
   var busy = false;
   var checking = false;
   var systemProxy = false;
-  var tunEnabled = false;
   var routeMode = 'rule';
   var updateMessage = '启动后检查 GitHub 官方发布。';
   String? configurationMessage;
@@ -74,6 +76,7 @@ class AppModel extends ChangeNotifier {
   bool get dirty => draft != saved;
   bool get unapplied => draft != applied;
   bool get running => core.phase == CorePhase.running;
+  bool get tunEnabled => running && core.tunDevice != null;
   Profile get example => exampleYaml;
   File get _settings => File(p.join(data.path, 'settings.json'));
 
@@ -167,6 +170,18 @@ class AppModel extends ChangeNotifier {
         model.saved = model.draft = saved;
         model.applied = applied;
         model.theme = mode;
+        if (json['profiles'] is List) {
+          model.profiles = (json['profiles'] as List)
+              .whereType<Map>()
+              .map(StoredProfile.fromJson)
+              .toList();
+        }
+        model.activeProfileId = json['activeProfileId'] as String?;
+        if (json['selectedProxies'] is Map) {
+          model.selectedProxies = (json['selectedProxies'] as Map).map(
+            (k, v) => MapEntry(k.toString(), v.toString()),
+          );
+        }
         if (await model._executable(version).exists()) {
           model.version = version;
         } else {
@@ -180,6 +195,16 @@ class AppModel extends ChangeNotifier {
         model.applyFailure = '本地设置无法读取，已保留备份并使用示例配置。';
         model._log(LogSource.system, '$error');
       }
+    }
+    if (model.profiles.isEmpty && model.saved.name != 'default.yaml') {
+      final migrated = StoredProfile(
+        id: 'migrated-${DateTime.now().millisecondsSinceEpoch}',
+        name: model.saved.name,
+        text: model.saved.text,
+        updatedAt: DateTime.now().toIso8601String(),
+      );
+      model.profiles = [migrated];
+      model.activeProfileId = migrated.id;
     }
     return model;
   }
@@ -252,6 +277,10 @@ class AppModel extends ChangeNotifier {
     Profile? applied,
     ThemeMode? theme,
     String? version,
+    List<StoredProfile>? profiles,
+    String? activeProfileId,
+    bool updateActiveId = false,
+    Map<String, String>? selectedProxies,
   }) async {
     final temp = File(p.join(data.path, 'settings-$pid.tmp'));
     await temp.writeAsString(
@@ -260,6 +289,11 @@ class AppModel extends ChangeNotifier {
         'applied': (applied ?? this.applied).toJson(),
         'theme': (theme ?? this.theme).name,
         'version': version ?? this.version,
+        'profiles': (profiles ?? this.profiles).map((e) => e.toJson()).toList(),
+        'activeProfileId': updateActiveId
+            ? activeProfileId
+            : this.activeProfileId,
+        'selectedProxies': selectedProxies ?? this.selectedProxies,
       }),
       flush: true,
     );
@@ -287,10 +321,27 @@ class AppModel extends ChangeNotifier {
       error is FormatException ? error.message : '$error';
 
   Future<void> save() => _operation(() async {
-    await _persist(saved: draft);
+    final updatedProfiles = _syncActiveProfileText(draft);
+    await _persist(saved: draft, profiles: updatedProfiles);
+    profiles = updatedProfiles;
     saved = draft;
     configurationMessage = '已保存草稿。';
   });
+
+  List<StoredProfile> _syncActiveProfileText(Profile profile) {
+    if (activeProfileId == null) return profiles;
+    return [
+      for (final item in profiles)
+        if (item.id == activeProfileId)
+          item.copyWith(
+            name: profile.name,
+            text: profile.text,
+            updatedAt: DateTime.now().toIso8601String(),
+          )
+        else
+          item,
+    ];
+  }
 
   Future<void> setTheme(ThemeMode mode) => _operation(() async {
     await _persist(theme: mode);
@@ -311,7 +362,7 @@ class AppModel extends ChangeNotifier {
     }
     try {
       await _launch(applied, version);
-      await refreshRuntimeState();
+      await refreshRuntimeState(restoreSelections: true);
     } catch (error) {
       applyFailure = _message(error);
     }
@@ -321,7 +372,7 @@ class AppModel extends ChangeNotifier {
     if (enable) {
       if (!running) {
         await _launch(applied, version);
-        await refreshRuntimeState();
+        await refreshRuntimeState(restoreSelections: true);
       }
       final server = core.systemProxyAddress;
       if (server == null) {
@@ -333,15 +384,12 @@ class AppModel extends ChangeNotifier {
     } else {
       native.setSystemProxy(enable: false);
       systemProxy = false;
-      _log(LogSource.system, '已关闭 Windows 系统代理。');
+      _log(LogSource.system, '已关闭 Windows 系统代理并恢复原有系统设置。');
     }
   });
 
-  Future<void> setTunMode(bool enable) => _operation(() async {
-    if (!draft.isYaml) {
-      throw const FormatException('TUN 模式需要 Mihomo YAML 配置。请先导入或新建 YAML 配置。');
-    }
-    final lines = const LineSplitter().convert(draft.text);
+  static String _setYamlTunEnable(String yamlText, bool enable) {
+    final lines = const LineSplitter().convert(yamlText);
     final out = <String>[];
     var inTun = false;
     var replacedEnable = false;
@@ -373,15 +421,74 @@ class AppModel extends ChangeNotifier {
         ..add('  device: AvenRoute')
         ..add('  auto-route: true');
     }
-    final next = Profile(draft.name, '${out.join('\n')}\n');
+    return '${out.join('\n')}\n';
+  }
+
+  Future<void> setTunMode(bool enable) => _operation(() async {
+    if (!draft.isYaml) {
+      throw const FormatException('TUN 模式需要 Mihomo YAML 配置。请先在「配置」页导入订阅或新建 YAML。');
+    }
+    final previousDraft = draft;
+    final previousApplied = applied;
+    final wasRunning = running;
+    final next = Profile(draft.name, _setYamlTunEnable(draft.text, enable));
+
+    if (!enable) {
+      draft = next;
+      final updatedProfiles = _syncActiveProfileText(next);
+      await _persist(saved: next, profiles: updatedProfiles);
+      profiles = updatedProfiles;
+      saved = next;
+      await _applyProfileInternal(next, autoStart: wasRunning);
+      configurationMessage = '已关闭 TUN 虚拟网卡。';
+      return;
+    }
+
+    // Attempt to start core with TUN enabled and verify actual adapter readiness
+    applyFailure = null;
+    if (core.hasProcess) await core.stop();
+    try {
+      await _launch(next, version);
+    } catch (error) {
+      applyFailure = 'TUN 启动失败：${_message(error)}';
+      configurationMessage = applyFailure;
+      await _restore(previousApplied, version, wasRunning);
+      return;
+    }
+
+    final ready = await core.waitForTunReady();
+    if (!ready) {
+      final reason =
+          core.tunError ?? '虚拟网卡未就绪（请确认程序目录存在 wintun.dll 并以管理员身份运行）。';
+      applyFailure = 'TUN 虚拟网卡启动失败：$reason';
+      configurationMessage = applyFailure;
+      _log(LogSource.system, applyFailure!);
+      // Roll back to non-TUN profile so regular proxy remains usable
+      final rollback = Profile(
+        previousDraft.name,
+        _setYamlTunEnable(previousDraft.text, false),
+      );
+      draft = rollback;
+      saved = rollback;
+      if (core.hasProcess) await core.stop();
+      if (wasRunning) {
+        try {
+          await _launch(rollback, version);
+          await refreshRuntimeState(restoreSelections: true);
+        } catch (_) {}
+      }
+      return;
+    }
+
     draft = next;
-    await _persist(saved: next);
+    final updatedProfiles = _syncActiveProfileText(next);
+    await _persist(saved: next, applied: next, profiles: updatedProfiles);
+    profiles = updatedProfiles;
     saved = next;
-    tunEnabled = enable;
-    await _applyProfileInternal(next, autoStart: running || enable);
-    configurationMessage = enable
-        ? '已开启 TUN 模式（需同目录存在 wintun.dll 并以管理员身份运行）。'
-        : '已关闭 TUN 模式。';
+    applied = next;
+    await refreshRuntimeState(restoreSelections: true);
+    configurationMessage = 'TUN 虚拟网卡已就绪（${core.tunDevice}）。';
+    _log(LogSource.system, configurationMessage!);
   });
 
   Future<void> setRouteMode(String mode) async {
@@ -407,6 +514,8 @@ class AppModel extends ChangeNotifier {
     if (api == null || !running) return;
     try {
       await api.selectProxy(groupName, memberName);
+      selectedProxies[groupName] = memberName;
+      unawaited(_persist(selectedProxies: selectedProxies));
       proxyMessage = '已将「$groupName」切换为「$memberName」。';
       await refreshRuntimeState();
     } catch (error) {
@@ -446,12 +555,101 @@ class AppModel extends ChangeNotifier {
     }
   }
 
+  Future<void> switchProfile(String id) => _operation(() async {
+    final target = profiles.firstWhere(
+      (item) => item.id == id,
+      orElse: () => throw const FormatException('找不到目标配置。'),
+    );
+    final next = target.toProfile();
+    draft = next;
+    activeProfileId = target.id;
+    await _persist(
+      saved: next,
+      activeProfileId: target.id,
+      updateActiveId: true,
+    );
+    saved = next;
+    await _applyProfileInternal(next, autoStart: true);
+    if (applyFailure == null) {
+      configurationMessage = '已切换并应用配置「${target.name}」。';
+    }
+  });
+
+  Future<void> refreshProfile(String id) => _operation(() async {
+    final index = profiles.indexWhere((item) => item.id == id);
+    if (index < 0) throw const FormatException('找不到要刷新的订阅配置。');
+    final existing = profiles[index];
+    final url = existing.sourceUrl;
+    if (url == null || url.trim().isEmpty) {
+      throw const FormatException('此配置不是远程订阅，无法在线刷新。');
+    }
+    configurationMessage = '正在刷新订阅「${existing.name}」…';
+    notifyListeners();
+
+    // Fetch & parse first; on any failure, existing profile stays untouched!
+    final rawText = await SubscriptionFetcher.fetch(url);
+    final res = native.importNodes(rawText, existingYaml: null);
+    final yaml = res['yaml'] as String;
+    final added = (res['added'] as int?) ?? 0;
+    final updated = existing.copyWith(
+      text: yaml,
+      updatedAt: DateTime.now().toIso8601String(),
+    );
+    final nextList = [...profiles];
+    nextList[index] = updated;
+    profiles = nextList;
+
+    if (activeProfileId == updated.id) {
+      final nextProfile = updated.toProfile();
+      draft = nextProfile;
+      saved = nextProfile;
+      await _persist(saved: nextProfile, profiles: nextList);
+      await _applyProfileInternal(nextProfile, autoStart: running);
+    } else {
+      await _persist(profiles: nextList);
+    }
+    configurationMessage = '订阅「${updated.name}」刷新成功（共 $added 个节点）。';
+  });
+
+  Future<void> deleteProfile(String id) => _operation(() async {
+    final nextList = profiles.where((item) => item.id != id).toList();
+    profiles = nextList;
+    if (activeProfileId == id) {
+      if (nextList.isNotEmpty) {
+        final fallback = nextList.first;
+        activeProfileId = fallback.id;
+        draft = fallback.toProfile();
+        saved = draft;
+        await _persist(
+          saved: draft,
+          profiles: nextList,
+          activeProfileId: fallback.id,
+          updateActiveId: true,
+        );
+        await _applyProfileInternal(draft, autoStart: running);
+      } else {
+        activeProfileId = null;
+        draft = exampleYaml;
+        saved = exampleYaml;
+        await _persist(
+          saved: exampleYaml,
+          profiles: nextList,
+          activeProfileId: null,
+          updateActiveId: true,
+        );
+      }
+    } else {
+      await _persist(profiles: nextList);
+    }
+    configurationMessage = '已删除配置。';
+  });
+
   Future<void> importNodes(
     String raw, {
     String? profileName,
     bool applyNow = true,
   }) => _operation(() async {
-    final existing = draft.isYaml ? draft.text : null;
+    final existing = (profileName == null && draft.isYaml) ? draft.text : null;
     final res = native.importNodes(raw, existingYaml: existing);
     final yaml = res['yaml'] as String;
     final added = (res['added'] as int?) ?? 0;
@@ -460,10 +658,28 @@ class AppModel extends ChangeNotifier {
         .toList();
     final name =
         profileName ??
-        (draft.isYaml ? draft.name : 'imported-mihomo.yaml');
-    final next = Profile(name, yaml);
+        (draft.isYaml && draft.name != 'default.yaml'
+            ? draft.name
+            : 'imported-mihomo.yaml');
+    final now = DateTime.now().toIso8601String();
+    final id = 'local-${DateTime.now().millisecondsSinceEpoch}';
+    final stored = StoredProfile(
+      id: id,
+      name: name,
+      text: yaml,
+      updatedAt: now,
+    );
+    final nextProfiles = [stored, ...profiles];
+    final next = stored.toProfile();
+    profiles = nextProfiles;
+    activeProfileId = stored.id;
     draft = next;
-    await _persist(saved: next);
+    await _persist(
+      saved: next,
+      profiles: nextProfiles,
+      activeProfileId: stored.id,
+      updateActiveId: true,
+    );
     saved = next;
     final warnSuffix = warnings.isEmpty ? '' : '\n${warnings.join('\n')}';
     proxyMessage = '成功导入 $added 个节点。$warnSuffix';
@@ -473,33 +689,71 @@ class AppModel extends ChangeNotifier {
     }
   });
 
-  Future<void> importSubscriptionUrl(String url, {bool applyNow = true}) =>
-      _operation(() async {
-        proxyMessage = '正在拉取订阅…';
-        notifyListeners();
-        final rawText = await SubscriptionFetcher.fetch(url);
-        final existing = draft.isYaml ? draft.text : null;
-        final res = native.importNodes(rawText, existingYaml: existing);
-        final yaml = res['yaml'] as String;
-        final added = (res['added'] as int?) ?? 0;
-        final warnings = ((res['warnings'] as List<dynamic>?) ?? const [])
-            .map((e) => e.toString())
-            .toList();
-        final uri = Uri.tryParse(url.trim());
-        final host = uri?.host.isNotEmpty == true ? uri!.host : 'subscription';
-        final next = Profile('$host.yaml', yaml);
-        draft = next;
-        await _persist(saved: next);
-        saved = next;
-        final warnSuffix = warnings.isEmpty ? '' : '\n${warnings.join('\n')}';
-        proxyMessage = '已从订阅导入 $added 个节点。$warnSuffix';
-        configurationMessage = proxyMessage;
-        if (applyNow) {
-          await _applyProfileInternal(next, autoStart: true);
-        }
-      });
+  Future<void> importSubscriptionUrl(
+    String url, {
+    String? customName,
+    bool applyNow = true,
+  }) => _operation(() async {
+    final trimmed = url.trim();
+    configurationMessage = '正在拉取订阅…';
+    proxyMessage = configurationMessage;
+    notifyListeners();
+    final rawText = await SubscriptionFetcher.fetch(trimmed);
+    final res = native.importNodes(rawText, existingYaml: null);
+    final yaml = res['yaml'] as String;
+    final added = (res['added'] as int?) ?? 0;
+    final warnings = ((res['warnings'] as List<dynamic>?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final uri = Uri.tryParse(trimmed);
+    final host = uri?.host.isNotEmpty == true ? uri!.host : 'subscription';
+    final name = (customName != null && customName.trim().isNotEmpty)
+        ? customName.trim()
+        : '$host.yaml';
+    final now = DateTime.now().toIso8601String();
 
-  Future<void> refreshRuntimeState() async {
+    final existingIdx = profiles.indexWhere((p) => p.sourceUrl == trimmed);
+    late final StoredProfile stored;
+    late final List<StoredProfile> nextProfiles;
+    if (existingIdx >= 0) {
+      stored = profiles[existingIdx].copyWith(
+        name: name,
+        text: yaml,
+        updatedAt: now,
+      );
+      nextProfiles = [...profiles];
+      nextProfiles[existingIdx] = stored;
+    } else {
+      stored = StoredProfile(
+        id: 'sub-${DateTime.now().millisecondsSinceEpoch}',
+        name: name,
+        text: yaml,
+        sourceUrl: trimmed,
+        updatedAt: now,
+      );
+      nextProfiles = [stored, ...profiles];
+    }
+
+    final next = stored.toProfile();
+    profiles = nextProfiles;
+    activeProfileId = stored.id;
+    draft = next;
+    await _persist(
+      saved: next,
+      profiles: nextProfiles,
+      activeProfileId: stored.id,
+      updateActiveId: true,
+    );
+    saved = next;
+    final warnSuffix = warnings.isEmpty ? '' : '\n${warnings.join('\n')}';
+    configurationMessage = '已从订阅导入「$name」（共 $added 个节点）。$warnSuffix';
+    proxyMessage = configurationMessage;
+    if (applyNow) {
+      await _applyProfileInternal(next, autoStart: true);
+    }
+  });
+
+  Future<void> refreshRuntimeState({bool restoreSelections = false}) async {
     final api = _api;
     if (api == null || !running) return;
     try {
@@ -510,6 +764,26 @@ class AppModel extends ChangeNotifier {
       final payload = await api.getProxies();
       proxies = payload.proxies;
       groupOrder = payload.groupOrder;
+      if (restoreSelections && selectedProxies.isNotEmpty) {
+        var restoredAny = false;
+        for (final entry in selectedProxies.entries) {
+          final group = proxies[entry.key];
+          if (group != null &&
+              group.isGroup &&
+              group.all.contains(entry.value) &&
+              group.now != entry.value) {
+            try {
+              await api.selectProxy(entry.key, entry.value);
+              restoredAny = true;
+            } catch (_) {}
+          }
+        }
+        if (restoredAny) {
+          final updated = await api.getProxies();
+          proxies = updated.proxies;
+          groupOrder = updated.groupOrder;
+        }
+      }
       traffic = await api.getConnections();
       notifyListeners();
     } catch (_) {}
@@ -556,7 +830,9 @@ class AppModel extends ChangeNotifier {
     if (parsed.externalController != null) {
       final ctrl = parsed.externalController!;
       final normalized = ctrl.startsWith(':') ? '127.0.0.1$ctrl' : ctrl;
-      final port = int.tryParse(normalized.substring(normalized.lastIndexOf(':') + 1));
+      final port = int.tryParse(
+        normalized.substring(normalized.lastIndexOf(':') + 1),
+      );
       if (port != null && port > 0) {
         final err = native.portError(normalized);
         if (err == 10048 || err == 10013) {
@@ -608,7 +884,7 @@ class AppModel extends ChangeNotifier {
       if (!wasRunning) {
         await core.stop();
       } else {
-        await refreshRuntimeState();
+        await refreshRuntimeState(restoreSelections: true);
       }
       await _persist(applied: candidate);
       applied = candidate;
