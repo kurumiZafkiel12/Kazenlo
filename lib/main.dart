@@ -136,10 +136,11 @@ class _ShellState extends State<Shell> {
                             ? MainAxisAlignment.start
                             : MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            Icons.alt_route_rounded,
-                            size: 26,
-                            color: colors.accent,
+                          Image.asset(
+                            'assets/app_icon.png',
+                            width: 28,
+                            height: 28,
+                            filterQuality: FilterQuality.high,
                           ),
                           if (wide) ...[
                             const SizedBox(width: 9),

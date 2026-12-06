@@ -7,8 +7,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Push-Location $PSScriptRoot
 try {
-  $coreVersion = '0.0.5'
-  $sha = 'D02DFC7A366377371F8A850C7483DD1098DD57F02F19D623D27B304E14875603'
+  $coreVersion = '0.0.6'
+  $sha = '90D19E2A9D553D370B153DE7E5095305309EAD9D155E141499EE0BBE1B9CB2BE'
   $asset = "avenroute-$coreVersion-windows-x86_64.zip"
   if (!(Test-Path vendor/avenroute.exe) -or !(Test-Path vendor/avenroute.example.yaml)) {
     New-Item -ItemType Directory -Force vendor | Out-Null
