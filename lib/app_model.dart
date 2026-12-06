@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'clash_api.dart';
 import 'config.dart';
 import 'core_process.dart';
 import 'native.dart';
@@ -17,18 +18,26 @@ class CoreRelease {
 }
 
 class AppModel extends ChangeNotifier {
-  AppModel._(this.native, this.data, this.bin, this.example, this._instance) {
-    saved = applied = draft = example;
-    core = CoreProcess(native, notifyListeners, _log);
+  AppModel._(
+    this.native,
+    this.data,
+    this.bin,
+    this.exampleYaml,
+    this.exampleToml,
+    this._instance,
+  ) {
+    saved = applied = draft = exampleYaml;
+    core = CoreProcess(native, _onCoreChanged, _log);
   }
 
-  static const baseline = '0.0.1';
+  static const baseline = '0.0.3';
   static const logLimit = 1500;
   final NativeCore native;
   final Directory data;
   final RandomAccessFile _instance;
   final String bin;
-  final Profile example;
+  final Profile exampleYaml;
+  final Profile exampleToml;
   late final CoreProcess core;
   late Profile saved;
   late Profile draft;
@@ -37,17 +46,41 @@ class AppModel extends ChangeNotifier {
   var version = baseline;
   var busy = false;
   var checking = false;
+  var systemProxy = false;
+  var routeMode = 'rule';
   var updateMessage = '启动后检查 GitHub 官方发布。';
   String? configurationMessage;
+  String? proxyMessage;
   String? applyFailure;
+  String? _activeSecret;
   CoreRelease? update;
   Timer? _updateTimer;
+  Timer? _pollTimer;
+
+  Map<String, ProxyNodeInfo> proxies = const {};
+  Map<String, int?> liveDelays = {};
+  var testingDelays = false;
+  TrafficSnapshot traffic = const TrafficSnapshot(
+    uploadTotal: 0,
+    downloadTotal: 0,
+    activeConnections: 0,
+  );
+
   final _history = ListQueue<CoreLog>();
   List<CoreLog> get history => _history.toList(growable: false);
   bool get dirty => draft != saved;
   bool get unapplied => draft != applied;
   bool get running => core.phase == CorePhase.running;
+  Profile get example => exampleYaml;
   File get _settings => File(p.join(data.path, 'settings.json'));
+
+  List<ProxyNodeInfo> get proxyGroups =>
+      proxies.values.where((n) => n.isGroup).toList(growable: false);
+
+  ClashApiClient? get _api => core.apiUrl == null
+      ? null
+      : ClashApiClient(core.apiUrl!, secret: _activeSecret);
+
   File _executable(String version) => version == baseline
       ? File(p.join(bin, 'avenroute.exe'))
       : File(p.join(data.path, 'kernels', version, 'avenroute.exe'));
@@ -71,10 +104,22 @@ class AppModel extends ChangeNotifier {
               (portable ? p.join(bin, 'data') : p.join(local, 'Kazenlo')),
         );
     await data.create(recursive: true);
-    final example = Profile(
-      '示例配置',
-      await File(p.join(bin, 'avenroute.example.toml')).readAsString(),
+
+    final tomlFile = File(p.join(bin, 'avenroute.example.toml'));
+    final yamlFile = File(p.join(bin, 'avenroute.example.yaml'));
+    final exampleToml = Profile(
+      'avenroute.example.toml',
+      await tomlFile.exists()
+          ? await tomlFile.readAsString()
+          : 'socks5 = "127.0.0.1:1080"\nhttp_connect = "127.0.0.1:8080"\ndefault_action = "direct"\n',
     );
+    final exampleYaml = Profile(
+      'avenroute.example.yaml',
+      await yamlFile.exists()
+          ? await yamlFile.readAsString()
+          : 'mixed-port: 7890\nmode: rule\nexternal-controller: 127.0.0.1:9090\nrules:\n  - MATCH,DIRECT\n',
+    );
+
     final instance = await File(
       p.join(data.path, 'session.lock'),
     ).open(mode: FileMode.append);
@@ -84,7 +129,15 @@ class AppModel extends ChangeNotifier {
       await instance.close();
       throw StateError('此数据目录已由另一个 Kazenlo 窗口使用。');
     }
-    final model = AppModel._(native, data, bin, example, instance);
+
+    final model = AppModel._(
+      native,
+      data,
+      bin,
+      exampleYaml,
+      exampleToml,
+      instance,
+    );
     final settings = model._settings;
     if (await settings.exists()) {
       try {
@@ -103,7 +156,8 @@ class AppModel extends ChangeNotifier {
         if (await model._executable(version).exists()) {
           model.version = version;
         } else {
-          model.applyFailure = '找不到已安装的内核 $version，已回到随附版本 $baseline。';
+          model.version = baseline;
+          model.applyFailure = '已切换至随附内核 v$baseline（旧版本 $version 未找到）。';
         }
       } catch (error) {
         final backup =
@@ -116,10 +170,32 @@ class AppModel extends ChangeNotifier {
     return model;
   }
 
+  void _onCoreChanged() {
+    if (!running) {
+      proxies = const {};
+      traffic = const TrafficSnapshot(
+        uploadTotal: 0,
+        downloadTotal: 0,
+        activeConnections: 0,
+      );
+      if (systemProxy) {
+        try {
+          native.setSystemProxy(enable: false);
+        } catch (_) {}
+        systemProxy = false;
+      }
+    }
+    notifyListeners();
+  }
+
   void startUpdates() {
     _updateTimer ??= Timer.periodic(
       const Duration(hours: 6),
       (_) => unawaited(checkUpdates()),
+    );
+    _pollTimer ??= Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_pollRuntime()),
     );
     unawaited(checkUpdates());
   }
@@ -127,6 +203,12 @@ class AppModel extends ChangeNotifier {
   @override
   void dispose() {
     _updateTimer?.cancel();
+    _pollTimer?.cancel();
+    if (systemProxy) {
+      try {
+        native.setSystemProxy(enable: false);
+      } catch (_) {}
+    }
     unawaited(_instance.close());
     super.dispose();
   }
@@ -202,28 +284,226 @@ class AppModel extends ChangeNotifier {
   Future<void> toggleCore() => _operation(() async {
     applyFailure = null;
     if (core.hasProcess) {
+      if (systemProxy) {
+        try {
+          native.setSystemProxy(enable: false);
+          systemProxy = false;
+        } catch (_) {}
+      }
       await core.stop();
       return;
     }
     try {
       await _launch(applied, version);
+      await refreshRuntimeState();
     } catch (error) {
       applyFailure = _message(error);
     }
   });
 
+  Future<void> setSystemProxy(bool enable) => _operation(() async {
+    if (enable) {
+      if (!running) {
+        await _launch(applied, version);
+        await refreshRuntimeState();
+      }
+      final server = core.systemProxyAddress;
+      if (server == null) {
+        throw const FormatException('当前配置没有监听 HTTP 或 Mixed 端口，无法开启系统代理。');
+      }
+      native.setSystemProxy(enable: true, server: server);
+      systemProxy = true;
+      _log(LogSource.system, '已开启 Windows 系统代理：$server');
+    } else {
+      native.setSystemProxy(enable: false);
+      systemProxy = false;
+      _log(LogSource.system, '已关闭 Windows 系统代理。');
+    }
+  });
+
+  Future<void> setRouteMode(String mode) async {
+    final api = _api;
+    if (api == null || !running) {
+      routeMode = mode;
+      notifyListeners();
+      return;
+    }
+    try {
+      await api.patchMode(mode);
+      routeMode = mode;
+      _log(LogSource.system, '已切换运行模式为：$mode');
+      notifyListeners();
+    } catch (error) {
+      proxyMessage = '切换模式失败：${_message(error)}';
+      notifyListeners();
+    }
+  }
+
+  Future<void> selectProxy(String groupName, String memberName) async {
+    final api = _api;
+    if (api == null || !running) return;
+    try {
+      await api.selectProxy(groupName, memberName);
+      proxyMessage = '已将「$groupName」切换为「$memberName」。';
+      await refreshRuntimeState();
+    } catch (error) {
+      proxyMessage = '切换节点失败：${_message(error)}';
+      notifyListeners();
+    }
+  }
+
+  Future<void> testDelay(String proxyName) async {
+    final api = _api;
+    if (api == null || !running) return;
+    try {
+      final ms = await api.testDelay(proxyName);
+      liveDelays[proxyName] = ms;
+    } catch (_) {
+      liveDelays[proxyName] = -1;
+    }
+    notifyListeners();
+  }
+
+  Future<void> testGroupDelays(String groupName) async {
+    final group = proxies[groupName];
+    if (group == null || testingDelays || !running) return;
+    testingDelays = true;
+    proxyMessage = '正在测速「$groupName」…';
+    notifyListeners();
+    try {
+      await Future.wait(
+        group.all
+            .where((m) => m != 'REJECT')
+            .map((member) => testDelay(member)),
+      );
+      proxyMessage = '「$groupName」测速完成。';
+    } finally {
+      testingDelays = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> importNodes(
+    String raw, {
+    String? profileName,
+    bool applyNow = true,
+  }) => _operation(() async {
+    final existing = draft.isYaml ? draft.text : null;
+    final res = native.importNodes(raw, existingYaml: existing);
+    final yaml = res['yaml'] as String;
+    final added = (res['added'] as int?) ?? 0;
+    final warnings = ((res['warnings'] as List<dynamic>?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final name =
+        profileName ??
+        (draft.isYaml ? draft.name : 'imported-mihomo.yaml');
+    final next = Profile(name, yaml);
+    draft = next;
+    await _persist(saved: next);
+    saved = next;
+    final warnSuffix = warnings.isEmpty ? '' : '\n${warnings.join('\n')}';
+    proxyMessage = '成功导入 $added 个节点。$warnSuffix';
+    configurationMessage = proxyMessage;
+    if (applyNow) {
+      await _applyProfileInternal(next, autoStart: true);
+    }
+  });
+
+  Future<void> importSubscriptionUrl(String url, {bool applyNow = true}) =>
+      _operation(() async {
+        proxyMessage = '正在拉取订阅…';
+        notifyListeners();
+        final existing = draft.isYaml ? draft.text : null;
+        final res = await NativeCore.fetchSubscription(
+          url,
+          existingYaml: existing,
+          bundledDirectory: bin,
+        );
+        final yaml = res['yaml'] as String;
+        final added = (res['added'] as int?) ?? 0;
+        final uri = Uri.tryParse(url.trim());
+        final host = uri?.host.isNotEmpty == true ? uri!.host : 'subscription';
+        final next = Profile('$host.yaml', yaml);
+        draft = next;
+        await _persist(saved: next);
+        saved = next;
+        proxyMessage = '已从订阅导入 $added 个节点。';
+        configurationMessage = proxyMessage;
+        if (applyNow) {
+          await _applyProfileInternal(next, autoStart: true);
+        }
+      });
+
+  Future<void> refreshRuntimeState() async {
+    final api = _api;
+    if (api == null || !running) return;
+    try {
+      final cfg = await api.getConfigs();
+      if (cfg['mode'] is String) {
+        routeMode = cfg['mode'] as String;
+      }
+      proxies = await api.getProxies();
+      traffic = await api.getConnections();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _pollRuntime() async {
+    final api = _api;
+    if (api == null || !running) return;
+    try {
+      traffic = await api.getConnections();
+      if (proxies.isEmpty) {
+        proxies = await api.getProxies();
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
   Future<void> _launch(Profile profile, String version) async {
-    final config = RuleTable.fromMap(native.parse(profile.text));
-    final snapshot = File(p.join(data.path, 'running-$pid.toml'));
+    final parsed = ParsedConfig.fromMap(native.parse(profile.text));
+    _activeSecret = parsed.secret;
+    routeMode = parsed.mode;
+    final ext = parsed.isYaml ? 'yaml' : 'toml';
+    final snapshot = File(p.join(data.path, 'running-$pid.$ext'));
     await snapshot.writeAsString(profile.text, flush: true);
     try {
-      await core.launch(_executable(version), snapshot, version, config);
+      await core.launch(_executable(version), snapshot, version, parsed);
     } finally {
       try {
         await snapshot.delete();
       } on FileSystemException catch (error) {
         _log(LogSource.system, '无法删除临时配置。$error');
       }
+    }
+  }
+
+  Future<void> _applyProfileInternal(
+    Profile candidate, {
+    bool autoStart = false,
+  }) async {
+    final previous = applied;
+    final wasRunning = running || autoStart;
+    try {
+      if (core.hasProcess) await core.stop();
+      await _launch(candidate, version);
+      if (!wasRunning) {
+        await core.stop();
+      } else {
+        await refreshRuntimeState();
+      }
+      await _persist(applied: candidate);
+      applied = candidate;
+      applyFailure = null;
+      configurationMessage = '已应用配置。';
+      if (systemProxy && core.systemProxyAddress != null) {
+        native.setSystemProxy(enable: true, server: core.systemProxyAddress);
+      }
+    } catch (error) {
+      applyFailure = '应用失败。${_message(error)}';
+      await _restore(previous, version, wasRunning);
+      configurationMessage = applyFailure;
     }
   }
 
@@ -239,21 +519,7 @@ class AppModel extends ChangeNotifier {
       _log(LogSource.system, configurationMessage!);
       return;
     }
-    final previous = applied;
-    final wasRunning = running;
-    try {
-      if (core.hasProcess) await core.stop();
-      await _launch(candidate, version);
-      if (!wasRunning) await core.stop();
-      await _persist(applied: candidate);
-      applied = candidate;
-      applyFailure = null;
-      configurationMessage = '已应用配置。';
-    } catch (error) {
-      applyFailure = '应用失败。${_message(error)}';
-      await _restore(previous, version, wasRunning);
-      configurationMessage = applyFailure;
-    }
+    await _applyProfileInternal(candidate, autoStart: false);
   });
 
   Future<void> _restore(

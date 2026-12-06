@@ -1,0 +1,129 @@
+# AvenRoute 0.0.3 Mihomo-compatible YAML example (pure Rust core)
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+external-controller: 127.0.0.1:9090
+secret: ""
+
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - "*.lan"
+    - "localhost"
+  nameserver:
+    - 223.5.5.5
+    - https://dns.alidns.com/dns-query
+  fallback:
+    - https://cloudflare-dns.com/dns-query
+
+proxies:
+  - name: "Example-SOCKS5"
+    type: socks5
+    server: 127.0.0.1
+    port: 10808
+    udp: true
+
+  - name: "Example-SS"
+    type: ss
+    server: ss.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: "replace-with-your-password"
+
+  - name: "Example-VMess-WS"
+    type: vmess
+    server: vmess.example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000000
+    alterId: 0
+    cipher: auto
+    tls: true
+    servername: vmess.example.com
+    network: ws
+    ws-opts:
+      path: /vmess
+
+  - name: "Example-Trojan-gRPC"
+    type: trojan
+    server: trojan.example.com
+    port: 443
+    password: "replace-with-your-password"
+    sni: trojan.example.com
+    network: grpc
+    grpc-opts:
+      grpc-service-name: GunService
+
+  - name: "Example-VLESS-Reality-gRPC"
+    type: vless
+    server: reality.example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000000
+    tls: true
+    servername: www.microsoft.com
+    network: grpc
+    grpc-opts:
+      grpc-service-name: grpc
+    reality-opts:
+      public-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      short-id: "01234567"
+
+  - name: "Example-Hysteria2"
+    type: hysteria2
+    server: hy2.example.com
+    port: 443
+    password: "replace-with-your-password"
+    sni: hy2.example.com
+    skip-cert-verify: false
+
+  - name: "Example-TUIC"
+    type: tuic
+    server: tuic.example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000000
+    password: "replace-with-your-password"
+    sni: tuic.example.com
+    alpn:
+      - h3
+
+  - name: "Example-WireGuard"
+    type: wireguard
+    server: wg.example.com
+    port: 51820
+    ip: 10.0.0.2/32
+    private-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    public-key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+    mtu: 1280
+
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Auto"
+      - "Example-SOCKS5"
+      - "Example-SS"
+      - "Example-VMess-WS"
+      - "Example-Trojan-gRPC"
+      - "Example-VLESS-Reality-gRPC"
+      - "Example-Hysteria2"
+      - "Example-TUIC"
+      - "Example-WireGuard"
+      - DIRECT
+
+  - name: "Auto"
+    type: url-test
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    proxies:
+      - "Example-SOCKS5"
+      - "Example-SS"
+
+rules:
+  - DOMAIN-SUFFIX,example.invalid,REJECT
+  - DOMAIN-KEYWORD,ads-tracker,REJECT
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - GEOIP,CN,DIRECT,no-resolve
+  - MATCH,Proxy

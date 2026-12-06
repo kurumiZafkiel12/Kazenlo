@@ -17,6 +17,21 @@ class Profile {
   final String name;
   final String text;
 
+  bool get isYaml {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return true;
+    if (lower.endsWith('.toml')) return false;
+    for (final line in const LineSplitter().convert(text)) {
+      final t = line.trim();
+      if (t.isEmpty || t.startsWith('#')) continue;
+      if (t.startsWith('[')) return false;
+      final colon = t.indexOf(':');
+      final eq = t.indexOf('=');
+      return colon >= 0 && (eq < 0 || colon < eq);
+    }
+    return false;
+  }
+
   Map<String, String> toJson() => {'name': name, 'text': text};
 
   @override
@@ -25,6 +40,51 @@ class Profile {
 
   @override
   int get hashCode => Object.hash(name, text);
+}
+
+class ParsedConfig {
+  ParsedConfig.fromMap(Map<String, dynamic> map)
+    : isYaml = map['format'] == 'yaml',
+      mixedPort = (map['mixed_port'] as int?) ?? 0,
+      socksPort = (map['socks_port'] as int?) ?? 0,
+      httpPort = (map['http_port'] as int?) ?? 0,
+      allowLan = (map['allow_lan'] as bool?) ?? false,
+      mode = (map['mode'] as String?) ?? 'rule',
+      externalController = map['external_controller'] as String?,
+      secret = map['secret'] as String?,
+      proxyCount = (map['proxy_count'] as int?) ?? 0,
+      groupCount = (map['group_count'] as int?) ?? 0,
+      ruleCount = map['format'] == 'yaml'
+          ? ((map['rule_count'] as int?) ?? 0)
+          : ((map['rules'] as List<dynamic>?)?.length ?? 0),
+      legacySocks = map['socks5'] as String?,
+      legacyHttp = map['http_connect'] as String?;
+
+  final bool isYaml;
+  final int mixedPort;
+  final int socksPort;
+  final int httpPort;
+  final bool allowLan;
+  final String mode;
+  final String? externalController;
+  final String? secret;
+  final int proxyCount;
+  final int groupCount;
+  final int ruleCount;
+  final String? legacySocks;
+  final String? legacyHttp;
+
+  List<String> get configuredEndpoints {
+    if (!isYaml) {
+      return [?legacySocks, ?legacyHttp];
+    }
+    final host = allowLan ? '0.0.0.0' : '127.0.0.1';
+    return [
+      if (mixedPort > 0) '$host:$mixedPort',
+      if (socksPort > 0) '$host:$socksPort',
+      if (httpPort > 0) '$host:$httpPort',
+    ];
+  }
 }
 
 class Rule {
@@ -57,7 +117,9 @@ class RuleTable {
 
   static RuleTable? editable(NativeCore native, String source) {
     try {
-      final table = RuleTable.fromMap(native.parse(source));
+      final parsed = native.parse(source);
+      if (parsed['format'] != 'toml') return null;
+      final table = RuleTable.fromMap(parsed);
       final normalized = source.replaceAll('\r\n', '\n').trim();
       return normalized == table.toToml().trim() ? table : null;
     } on FormatException {

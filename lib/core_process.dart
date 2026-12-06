@@ -42,17 +42,29 @@ class CoreProcess {
   final void Function() changed;
   final void Function(LogSource, String) log;
   CorePhase phase = CorePhase.stopped;
+  String? mixed;
   String? socks;
   String? http;
+  String? apiUrl;
   String? error;
   _CoreRun? _current;
   bool get hasProcess => _current != null;
+
+  /// Best local HTTP/Mixed proxy endpoint for Windows System Proxy.
+  String? get systemProxyAddress {
+    final raw = mixed ?? http;
+    if (raw == null) return null;
+    if (raw.startsWith('0.0.0.0:')) {
+      return '127.0.0.1:${raw.substring(8)}';
+    }
+    return raw;
+  }
 
   Future<void> launch(
     File executable,
     File snapshot,
     String version,
-    RuleTable config,
+    ParsedConfig config,
   ) async {
     if (_current != null) throw StateError('上一个内核尚未退出。');
     phase = CorePhase.starting;
@@ -63,7 +75,7 @@ class CoreProcess {
       final process = await Process.start(executable.path, [
         snapshot.path,
       ], workingDirectory: executable.parent.path);
-      run = _CoreRun(process);
+      run = _CoreRun(process, expectApi: config.externalController != null);
       _current = run;
       log(LogSource.system, '已启动内核进程 PID ${process.pid}');
       unawaited(_read(process.stdout, LogSource.stdout, run));
@@ -74,16 +86,19 @@ class CoreProcess {
         run.exited.future.then<void>(
           (_) => throw const FormatException('内核启动后退出。'),
         ),
-      ]).timeout(const Duration(seconds: 6));
-      await Future<void>.delayed(const Duration(milliseconds: 65));
+      ]).timeout(const Duration(seconds: 8));
+      // Give AvenRoute a brief moment to emit all listener lines (MIXED/SOCKS5/HTTP/API)
+      await Future<void>.delayed(const Duration(milliseconds: 90));
       if (_current != run || !native.alive(process.pid)) {
         throw const FormatException('内核未能保持运行。');
       }
       if (run.banner != 'AvenRoute $version') {
         throw FormatException('内核版本与预期不符（${run.banner ?? "无版本信息"}）。');
       }
+      mixed = run.mixed;
       socks = run.socks;
       http = run.http;
+      apiUrl = run.apiUrl;
       phase = CorePhase.running;
       changed();
     } catch (failure) {
@@ -98,7 +113,7 @@ class CoreProcess {
           : run?.stderr.isNotEmpty == true
           ? run!.stderr.join('\n')
           : failure is TimeoutException
-          ? '等待内核确认两个监听地址超时。'
+          ? '等待内核确认监听地址超时。'
           : failure is FormatException
           ? failure.message
           : '无法启动内核。$failure';
@@ -126,11 +141,18 @@ class CoreProcess {
           continue;
         }
         if (line.startsWith('AvenRoute ')) run.banner = line;
-        if (line.startsWith('SOCKS5 ')) run.socks = line.substring(7);
-        if (line.startsWith('HTTP CONNECT ')) run.http = line.substring(13);
+        if (line.startsWith('MIXED ')) run.mixed = line.substring(6).trim();
+        if (line.startsWith('SOCKS5 ')) run.socks = line.substring(7).trim();
+        if (line.startsWith('HTTP CONNECT ')) {
+          run.http = line.substring(13).trim();
+        }
+        if (line.startsWith('API ')) run.apiUrl = line.substring(4).trim();
+        final hasInbound =
+            run.mixed != null || run.socks != null || run.http != null;
+        final apiReady = !run.expectApi || run.apiUrl != null;
         if (run.banner != null &&
-            run.socks != null &&
-            run.http != null &&
+            hasInbound &&
+            apiReady &&
             !run.ready.isCompleted) {
           run.ready.complete();
         }
@@ -148,8 +170,10 @@ class CoreProcess {
     log(LogSource.system, '内核退出码 $code');
     if (_current == run) {
       _current = null;
+      mixed = null;
       socks = null;
       http = null;
+      apiUrl = null;
       if (phase == CorePhase.running && !run.expectedExit) {
         phase = CorePhase.failed;
         error = '内核意外退出（退出码 $code）。';
@@ -186,29 +210,26 @@ class CoreProcess {
     changed();
   }
 
-  String _portError(RuleTable config) {
-    final fixed = <(String, int)>[];
-    for (final endpoint in [config.socks, config.http]) {
-      final port = int.parse(endpoint.substring(endpoint.lastIndexOf(':') + 1));
-      if (port == 0) continue;
-      fixed.add((endpoint, port));
+  String _portError(ParsedConfig config) {
+    for (final endpoint in config.configuredEndpoints) {
+      final port = int.tryParse(
+        endpoint.substring(endpoint.lastIndexOf(':') + 1),
+      );
+      if (port == null || port == 0) continue;
       final code = native.portError(endpoint);
       if (code == 10048 || code == 10013) {
         return '端口 $port 已被占用（$endpoint）。';
       }
     }
-    if (fixed.length == 1) {
-      final (endpoint, port) = fixed.single;
-      return '端口 $port 已被占用（$endpoint）。';
-    }
-    return '监听端口已被占用。请检查 SOCKS5 和 HTTP CONNECT 的端口。';
+    return '监听端口已被占用，请检查配置中的端口设置。';
   }
 }
 
 class _CoreRun {
-  _CoreRun(this.process);
+  _CoreRun(this.process, {this.expectApi = false});
 
   final Process process;
+  final bool expectApi;
   final ready = Completer<void>();
   final exited = Completer<void>();
   final stdoutDone = Completer<void>();
@@ -216,6 +237,8 @@ class _CoreRun {
   final stderr = <String>[];
   bool expectedExit = false;
   String? banner;
+  String? mixed;
   String? socks;
   String? http;
+  String? apiUrl;
 }

@@ -57,6 +57,13 @@ pub fn stage(input: &str) -> Result<Value, String> {
         .map_err(|error| error.to_string())
 }
 
+fn candidate_filenames(latest: &str) -> [String; 2] {
+    [
+        format!("avenroute-{latest}-windows-x86_64.zip"),
+        format!("avenroute-{latest}-windows-x64.zip"),
+    ]
+}
+
 fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
     let release = http::get(RELEASE, true, MAX_METADATA)
         .and_then(http::Response::ok)
@@ -78,15 +85,15 @@ fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
     if latest_version <= installed {
         return Ok(json!({"version": latest, "available": false}));
     }
-    let filename = format!("avenroute-{latest}-windows-x64.zip");
-    let url = format!("{DOWNLOAD}{tag}/{filename}");
-    let (expected, size) = if let Some(release) = &release {
+    let candidates = candidate_filenames(latest);
+    let (url, expected, size) = if let Some(release) = &release {
         let asset = release
             .assets
             .iter()
-            .find(|asset| asset.name == filename)
+            .find(|asset| candidates.iter().any(|c| c == &asset.name))
             .ok_or("发布页缺少匹配的 Windows x64 便携包。")?;
-        if asset.browser_download_url != url || asset.size == 0 || asset.size > MAX_BYTES {
+        let expected_url = format!("{DOWNLOAD}{tag}/{}", asset.name);
+        if asset.browser_download_url != expected_url || asset.size == 0 || asset.size > MAX_BYTES {
             return Err("发布附件地址或大小无效。".into());
         }
         let expected = asset
@@ -95,16 +102,20 @@ fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
             .and_then(|value| value.strip_prefix("sha256:"))
             .filter(|digest| valid_digest(digest))
             .ok_or("GitHub 发布附件缺少 SHA-256。")?;
-        (expected.to_owned(), Some(asset.size))
+        (expected_url, expected.to_owned(), Some(asset.size))
     } else {
-        // Unauthenticated API quota can be shared by multiple users. The
-        // corresponding public release asset row displays the same digest.
         let page = http::get(&format!("{EXPANDED_ASSETS}{tag}"), true, MAX_METADATA)?.ok()?;
         let html = String::from_utf8(page)?;
-        let path = url.strip_prefix("https://github.com").unwrap();
-        let expected = asset_page_digest(&html, path)
-            .ok_or("GitHub 发布页缺少匹配的 Windows x64 附件或 SHA-256。")?;
-        (expected.to_owned(), None)
+        let mut found = None;
+        for name in &candidates {
+            let candidate_url = format!("{DOWNLOAD}{tag}/{name}");
+            let path = candidate_url.strip_prefix("https://github.com").unwrap();
+            if let Some(digest) = asset_page_digest(&html, path) {
+                found = Some((candidate_url, digest.to_owned(), None));
+                break;
+            }
+        }
+        found.ok_or("GitHub 发布页缺少匹配的 Windows x64 附件或 SHA-256。")?
     };
     let archive = http::get(&url, true, MAX_BYTES)?.ok()?;
     let size = size.unwrap_or(archive.len());
@@ -121,6 +132,7 @@ fn asset_page_digest<'a>(html: &'a str, path: &str) -> Option<&'a str> {
     let (_, sha) = row.split_once("sha256:")?;
     sha.get(..64).filter(|digest| valid_digest(digest))
 }
+
 fn stage_verified(
     archive: Vec<u8>,
     size: usize,
@@ -157,7 +169,6 @@ fn stage_verified(
 }
 
 fn extract(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    // Read a single verified archive entry on stdout. No paths are extracted.
     let system = std::env::var_os("SystemRoot").ok_or("缺少 Windows 系统目录。")?;
     let mut child = Command::new(PathBuf::from(system).join("System32").join("tar.exe"))
         .arg("-xOf")
@@ -213,24 +224,23 @@ mod tests {
 
     #[test]
     fn verifies_and_extracts_official_windows_archive() {
-        let source =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/avenroute-0.0.1-windows-x64.zip");
-        let archive =
-            fs::read(source).expect("Run build-windows.ps1 to obtain the pinned release.");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../vendor/avenroute-0.0.3-windows-x86_64.zip");
+        let archive = fs::read(source).expect("Pinned AvenRoute 0.0.3 archive missing.");
         let directory =
             std::env::temp_dir().join(format!("kazenlo-release-test-{}", std::process::id()));
         let size = archive.len();
         assert!(
-            stage_verified(archive.clone(), size, "wrong-digest", &directory, "0.0.1").is_err()
+            stage_verified(archive.clone(), size, "wrong-digest", &directory, "0.0.3").is_err()
         );
         assert!(!directory.exists());
         for _ in 0..2 {
             let staged = stage_verified(
                 archive.clone(),
                 size,
-                "4b44e90cdb94ca14d2e3800d82ecb4146bd351767c7dee15c81c4e441e01df5a",
+                "92346b01d321f45ace77c2355bf746289e0710fba5ad8a234601bec942923af2",
                 &directory,
-                "0.0.1",
+                "0.0.3",
             )
             .unwrap();
             let path = staged["path"].as_str().unwrap();

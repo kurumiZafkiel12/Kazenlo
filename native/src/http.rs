@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::ptr::{null, null_mut};
+use url::Url;
 use windows_sys::Win32::Networking::WinHttp::*;
 
 struct Handle(*mut c_void);
@@ -36,7 +37,7 @@ impl Response {
         if self.code == 200 {
             return Ok(self.body);
         }
-        Err(io::Error::other(format!("GitHub HTTP {}", self.code)))
+        Err(io::Error::other(format!("HTTP {}", self.code)))
     }
 }
 
@@ -52,41 +53,79 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 pub fn get(url: &str, redirects: bool, limit: usize) -> io::Result<Response> {
-    let (host, resource) = url
-        .strip_prefix("https://")
-        .and_then(|path| path.split_once('/'))
-        .ok_or_else(|| io::Error::other("更新地址必须使用 HTTPS。"))?;
+    get_with_ua(url, "Kazenlo/0.0.2", redirects, limit, true)
+}
+
+pub fn fetch_subscription(url: &str, limit: usize) -> io::Result<Response> {
+    // Mihomo-compatible User-Agent so subscription endpoints return Clash/Mihomo YAML directly
+    get_with_ua(url, "clash-verge/v2.0.0 Kazenlo/0.0.2", true, limit, false)
+}
+
+fn get_with_ua(
+    raw_url: &str,
+    user_agent: &str,
+    redirects: bool,
+    limit: usize,
+    require_https: bool,
+) -> io::Result<Response> {
+    let parsed = Url::parse(raw_url.trim())
+        .map_err(|e| io::Error::other(format!("无效 URL：{e}")))?;
+    let is_https = match parsed.scheme() {
+        "https" => true,
+        "http" if !require_https => false,
+        _ => return Err(io::Error::other("地址必须使用 HTTPS 或 HTTP。")),
+    };
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| io::Error::other("URL 缺少主机名。"))?;
+    let port = parsed.port_or_known_default().unwrap_or(if is_https { 443 } else { 80 });
+    let mut resource = parsed.path().to_owned();
+    if resource.is_empty() {
+        resource.push('/');
+    }
+    if let Some(q) = parsed.query() {
+        resource.push('?');
+        resource.push_str(q);
+    }
+
     let session = Handle::new(unsafe {
         WinHttpOpen(
-            wide("Kazenlo/0.0.1").as_ptr(),
+            wide(user_agent).as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
             0,
         )
     })?;
-    session.set(
-        WINHTTP_OPTION_SECURE_PROTOCOLS,
-        WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
-    )?;
-    win_ok(unsafe { WinHttpSetTimeouts(session.0, 6_000, 8_000, 8_000, 20_000) })?;
+    if is_https {
+        let _ = session.set(
+            WINHTTP_OPTION_SECURE_PROTOCOLS,
+            WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
+        );
+    }
+    win_ok(unsafe { WinHttpSetTimeouts(session.0, 8_000, 10_000, 10_000, 25_000) })?;
     let connection =
-        Handle::new(unsafe { WinHttpConnect(session.0, wide(host).as_ptr(), 443, 0) })?;
+        Handle::new(unsafe { WinHttpConnect(session.0, wide(host).as_ptr(), port, 0) })?;
+    let flags = if is_https { WINHTTP_FLAG_SECURE } else { 0 };
     let request = Handle::new(unsafe {
         WinHttpOpenRequest(
             connection.0,
             wide("GET").as_ptr(),
-            wide(&format!("/{resource}")).as_ptr(),
+            wide(&resource).as_ptr(),
             null(),
             null(),
             null(),
-            WINHTTP_FLAG_SECURE,
+            flags,
         )
     })?;
     request.set(
         WINHTTP_OPTION_REDIRECT_POLICY,
         if redirects {
-            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+            if require_https {
+                WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+            } else {
+                WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS
+            }
         } else {
             WINHTTP_OPTION_REDIRECT_POLICY_NEVER
         },
@@ -113,7 +152,7 @@ pub fn get(url: &str, redirects: bool, limit: usize) -> io::Result<Response> {
     if (300..400).contains(&code) {
         let mut value = [0u16; 2048];
         let mut size = (value.len() * 2) as u32;
-        win_ok(unsafe {
+        if unsafe {
             WinHttpQueryHeaders(
                 request.0,
                 WINHTTP_QUERY_LOCATION,
@@ -122,8 +161,10 @@ pub fn get(url: &str, redirects: bool, limit: usize) -> io::Result<Response> {
                 &mut size,
                 null_mut(),
             )
-        })?;
-        response.location = Some(String::from_utf16_lossy(&value[..(size / 2) as usize]));
+        } != 0
+        {
+            response.location = Some(String::from_utf16_lossy(&value[..(size / 2) as usize]));
+        }
     } else if code == 200 && limit > 0 {
         let mut chunk = [0u8; 16_384];
         loop {
@@ -140,7 +181,7 @@ pub fn get(url: &str, redirects: bool, limit: usize) -> io::Result<Response> {
                 break;
             }
             if response.body.len() + read as usize > limit {
-                return Err(io::Error::other("GitHub 响应超出大小限制。"));
+                return Err(io::Error::other("响应内容超出大小限制。"));
             }
             response.body.extend_from_slice(&chunk[..read as usize]);
         }

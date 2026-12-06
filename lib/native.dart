@@ -35,6 +35,29 @@ class NativeCore {
   int? portError(String endpoint) =>
       _call('kazenlo_port', endpoint)['error_code'] as int?;
 
+  Map<String, dynamic> importNodes(String raw, {String? existingYaml}) => _call(
+    'kazenlo_import_nodes',
+    jsonEncode({'raw': raw, 'existing_yaml': existingYaml}),
+  );
+
+  void setSystemProxy({required bool enable, String? server}) {
+    _call(
+      'kazenlo_sysproxy',
+      jsonEncode({'enable': enable, 'server': server}),
+    );
+  }
+
+  static Future<Map<String, dynamic>> fetchSubscription(
+    String url, {
+    String? existingYaml,
+    String? bundledDirectory,
+  }) => Isolate.run(
+    () => NativeCore(bundledDirectory: bundledDirectory)._call(
+      'kazenlo_fetch_sub',
+      jsonEncode({'url': url, 'existing_yaml': existingYaml}),
+    ),
+  );
+
   static Future<String?> chooseFile({String? saveAs}) => Isolate.run(
     () =>
         NativeCore()._call('kazenlo_dialog', saveAs ?? 'open')['path']

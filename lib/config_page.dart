@@ -18,10 +18,11 @@ class ConfigPage extends StatefulWidget {
 }
 
 class _ConfigPageState extends State<ConfigPage> {
-  static const _maxConfigBytes = 1024 * 1024;
+  static const _maxConfigBytes = 8 * 1024 * 1024;
   late final TextEditingController _raw;
   RuleTable? _table;
-  var _source = false;
+  ParsedConfig? _yamlSummary;
+  var _source = true;
   var _editorGeneration = 0;
   String? _fileMessage;
 
@@ -31,8 +32,32 @@ class _ConfigPageState extends State<ConfigPage> {
   void initState() {
     super.initState();
     _raw = TextEditingController(text: model.draft.text);
-    _table = RuleTable.editable(model.native, model.draft.text);
-    _source = _table == null;
+    _syncParsed(model.draft.text);
+  }
+
+  @override
+  void didUpdateWidget(covariant ConfigPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_raw.text != model.draft.text) {
+      _raw.text = model.draft.text;
+      _syncParsed(model.draft.text);
+    }
+  }
+
+  void _syncParsed(String text) {
+    _table = RuleTable.editable(model.native, text);
+    if (_table != null) {
+      _yamlSummary = null;
+      _source = false;
+    } else {
+      try {
+        final parsed = ParsedConfig.fromMap(model.native.parse(text));
+        _yamlSummary = parsed.isYaml ? parsed : null;
+      } catch (_) {
+        _yamlSummary = null;
+      }
+      _source = true;
+    }
   }
 
   @override
@@ -67,15 +92,18 @@ class _ConfigPageState extends State<ConfigPage> {
     model.replace(profile);
     _raw.text = profile.text;
     setState(() {
-      _table = RuleTable.editable(model.native, profile.text);
-      _source = _table == null;
+      _syncParsed(profile.text);
       _editorGeneration++;
       _fileMessage = null;
     });
   }
 
-  Future<void> _example() async {
-    if (await _discardConfirmed() && mounted) _replace(model.example);
+  Future<void> _exampleYaml() async {
+    if (await _discardConfirmed() && mounted) _replace(model.exampleYaml);
+  }
+
+  Future<void> _exampleToml() async {
+    if (await _discardConfirmed() && mounted) _replace(model.exampleToml);
   }
 
   Future<void> _import() async {
@@ -84,7 +112,7 @@ class _ConfigPageState extends State<ConfigPage> {
       if (path == null || !mounted) return;
       final input = File(path);
       if (await input.length() > _maxConfigBytes) {
-        throw const FormatException('TOML 文件大小不能超过 1 MiB。');
+        throw const FormatException('配置文件大小不能超过 8 MiB。');
       }
       final source = utf8.decode(await input.readAsBytes());
       if (mounted && await _discardConfirmed() && mounted) {
@@ -97,12 +125,15 @@ class _ConfigPageState extends State<ConfigPage> {
 
   Future<void> _export() async {
     final candidate = model.draft;
+    final defaultName = candidate.name.endsWith('.yaml') ||
+            candidate.name.endsWith('.yml') ||
+            candidate.name.endsWith('.toml')
+        ? candidate.name
+        : candidate.isYaml
+        ? 'kazenlo.yaml'
+        : 'kazenlo.toml';
     try {
-      final target = await NativeCore.chooseFile(
-        saveAs: candidate.name.endsWith('.toml')
-            ? candidate.name
-            : 'kazenlo.toml',
-      );
+      final target = await NativeCore.chooseFile(saveAs: defaultName);
       if (target == null) return;
       await File(target).writeAsString(candidate.text, flush: true);
       if (mounted) setState(() => _fileMessage = '已导出 $target');
@@ -124,7 +155,7 @@ class _ConfigPageState extends State<ConfigPage> {
       if (!value && _table == null) {
         _table = RuleTable.editable(model.native, _raw.text);
         if (_table == null) {
-          _fileMessage = '此原文无法无损转换为表格。请在 TOML 原文中继续编辑。';
+          _fileMessage = 'Mihomo YAML 配置请在原文视图编辑（或在「节点」页进行图形化管理）。';
           return;
         }
         _editorGeneration++;
@@ -139,9 +170,11 @@ class _ConfigPageState extends State<ConfigPage> {
     final theme = Theme.of(context).textTheme;
     final colors = Desk.of(context);
     final config = _table;
+    final summary = _yamlSummary;
     final notice = _fileMessage ?? model.configurationMessage;
     final error =
         notice != null && (notice.contains('失败') || notice.contains('无法'));
+
     return SingleChildScrollView(
       padding: const EdgeInsets.only(bottom: Desk.group),
       child: Column(
@@ -154,17 +187,21 @@ class _ConfigPageState extends State<ConfigPage> {
             runSpacing: 8,
             children: [
               OutlinedButton(
-                onPressed: model.busy ? null : _example,
-                child: const Text('从示例新建'),
+                onPressed: model.busy ? null : _exampleYaml,
+                child: const Text('新建 Mihomo YAML'),
+              ),
+              OutlinedButton(
+                onPressed: model.busy ? null : _exampleToml,
+                child: const Text('新建 TOML'),
               ),
               OutlinedButton.icon(
                 onPressed: model.busy ? null : _import,
                 icon: const Icon(Icons.file_open_outlined, size: 17),
-                label: const Text('导入 TOML'),
+                label: const Text('导入 YAML / TOML'),
               ),
               OutlinedButton(
                 onPressed: model.busy ? null : _export,
-                child: const Text('导出 TOML'),
+                child: const Text('导出配置'),
               ),
               OutlinedButton(
                 onPressed: model.busy || !model.dirty ? null : model.save,
@@ -211,13 +248,36 @@ class _ConfigPageState extends State<ConfigPage> {
               ),
             ),
           ],
-          const SizedBox(height: 20),
+          if (summary != null) ...[
+            const SizedBox(height: 14),
+            Panel(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Wrap(
+                  spacing: 18,
+                  runSpacing: 6,
+                  children: [
+                    Text('格式：Mihomo YAML', style: theme.bodySmall),
+                    Text('Mixed 端口：${summary.mixedPort}', style: theme.bodySmall),
+                    Text('模式：${summary.mode}', style: theme.bodySmall),
+                    Text('节点：${summary.proxyCount}', style: theme.bodySmall),
+                    Text('策略组：${summary.groupCount}', style: theme.bodySmall),
+                    Text('规则：${summary.ruleCount}', style: theme.bodySmall),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
           Align(
             alignment: Alignment.centerLeft,
             child: SegmentedButton<bool>(
               segments: const [
-                ButtonSegment(value: false, label: Text('规则表格')),
-                ButtonSegment(value: true, label: Text('TOML 原文')),
+                ButtonSegment(value: false, label: Text('TOML 规则表格')),
+                ButtonSegment(value: true, label: Text('YAML / TOML 原文')),
               ],
               selected: {_source},
               showSelectedIcon: false,
@@ -228,27 +288,29 @@ class _ConfigPageState extends State<ConfigPage> {
           ),
           const SizedBox(height: 14),
           if (_source) ...[
-            if (config == null) ...[
-              Text('原文可能包含注释、特殊格式或尚未通过校验。请在原文视图中编辑。', style: theme.bodySmall),
-              const SizedBox(height: 8),
-            ],
             TextField(
               controller: _raw,
               readOnly: model.busy,
               onChanged: (text) {
                 _table = null;
                 _fileMessage = null;
+                try {
+                  final parsed = ParsedConfig.fromMap(model.native.parse(text));
+                  _yamlSummary = parsed.isYaml ? parsed : null;
+                } catch (_) {
+                  _yamlSummary = null;
+                }
                 model.edit(text);
               },
               autocorrect: false,
               enableSuggestions: false,
               decoration: const InputDecoration(
-                labelText: 'TOML 配置原文',
+                labelText: '配置原文（支持 Mihomo YAML 与 Legacy TOML）',
                 alignLabelWithHint: true,
               ),
               style: Desk.mono,
-              minLines: 14,
-              maxLines: 19,
+              minLines: 16,
+              maxLines: 22,
             ),
           ] else if (config != null) ...[
             KeyedSubtree(

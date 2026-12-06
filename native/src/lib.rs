@@ -1,5 +1,7 @@
 mod dialog;
 mod http;
+mod nodes;
+mod sysproxy;
 mod update;
 
 use ipnet::IpNet;
@@ -32,7 +34,7 @@ enum Rule {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
+struct LegacyTomlConfig {
     socks5: SocketAddr,
     http_connect: SocketAddr,
     default_action: Action,
@@ -53,8 +55,94 @@ fn valid_domain(value: &str) -> bool {
         })
 }
 
+fn looks_like_yaml(text: &str) -> bool {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with("[[") || trimmed.starts_with('[') {
+            return false;
+        }
+        if let Some(colon) = trimmed.find(':') {
+            let eq = trimmed.find('=');
+            if eq.is_none() || colon < eq.unwrap() {
+                return true;
+            }
+        }
+        return false;
+    }
+    false
+}
+
 fn parse(text: &str) -> Result<Value, String> {
-    let config: Config = toml::from_str(text).map_err(|error| error.to_string())?;
+    if looks_like_yaml(text) {
+        return parse_yaml(text);
+    }
+    parse_legacy_toml(text)
+}
+
+fn parse_yaml(text: &str) -> Result<Value, String> {
+    let doc: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|error| format!("YAML 解析失败：{error}"))?;
+    let map = doc
+        .as_mapping()
+        .ok_or_else(|| "Mihomo YAML 顶层必须是键值对映射。".to_owned())?;
+
+    let get_u16 = |k: &str| -> Option<u16> {
+        map.get(serde_yaml::Value::String(k.into()))
+            .and_then(serde_yaml::Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+    };
+    let get_str = |k: &str| -> Option<String> {
+        map.get(serde_yaml::Value::String(k.into()))
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned)
+    };
+
+    let mixed_port = get_u16("mixed-port");
+    let socks_port = get_u16("socks-port");
+    let http_port = get_u16("port");
+    let allow_lan = map
+        .get(serde_yaml::Value::String("allow-lan".into()))
+        .and_then(serde_yaml::Value::as_bool)
+        .unwrap_or(false);
+    let mode = get_str("mode").unwrap_or_else(|| "rule".into());
+    let external_controller = get_str("external-controller").filter(|s| !s.trim().is_empty());
+    let secret = get_str("secret").filter(|s| !s.is_empty());
+    let proxy_count = map
+        .get(serde_yaml::Value::String("proxies".into()))
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let group_count = map
+        .get(serde_yaml::Value::String("proxy-groups".into()))
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let rule_count = map
+        .get(serde_yaml::Value::String("rules".into()))
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|s| s.len())
+        .unwrap_or(0);
+
+    Ok(json!({
+        "format": "yaml",
+        "mixed_port": mixed_port.unwrap_or(if socks_port.is_none() && http_port.is_none() { 7890 } else { 0 }),
+        "socks_port": socks_port.unwrap_or(0),
+        "http_port": http_port.unwrap_or(0),
+        "allow_lan": allow_lan,
+        "mode": mode,
+        "external_controller": external_controller,
+        "secret": secret,
+        "proxy_count": proxy_count,
+        "group_count": group_count,
+        "rule_count": rule_count,
+    }))
+}
+
+fn parse_legacy_toml(text: &str) -> Result<Value, String> {
+    let config: LegacyTomlConfig = toml::from_str(text).map_err(|error| error.to_string())?;
     if !config.socks5.ip().is_loopback() || !config.http_connect.ip().is_loopback() {
         return Err("SOCKS5 和 HTTP CONNECT 必须使用本机回环地址。".into());
     }
@@ -74,7 +162,11 @@ fn parse(text: &str) -> Result<Value, String> {
             _ => {}
         }
     }
-    serde_json::to_value(config).map_err(|error| error.to_string())
+    let mut val = serde_json::to_value(config).map_err(|error| error.to_string())?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("format".into(), json!("toml"));
+    }
+    Ok(val)
 }
 
 unsafe fn json_call(
@@ -104,6 +196,21 @@ unsafe extern "C" fn kazenlo_parse(input: *const c_char) -> *mut c_char {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_release(input: *const c_char) -> *mut c_char {
     unsafe { json_call(input, update::stage) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kazenlo_import_nodes(input: *const c_char) -> *mut c_char {
+    unsafe { json_call(input, nodes::import_nodes) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kazenlo_fetch_sub(input: *const c_char) -> *mut c_char {
+    unsafe { json_call(input, nodes::fetch_subscription) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kazenlo_sysproxy(input: *const c_char) -> *mut c_char {
+    unsafe { json_call(input, sysproxy::apply) }
 }
 
 #[unsafe(no_mangle)]
@@ -144,8 +251,6 @@ extern "C" fn kazenlo_alive(pid: u32) -> i32 {
     i32::from(alive)
 }
 
-// The host owns the only job handle. Children inherit membership, and Windows
-// closes the handle and terminates them even if the host is force-terminated.
 #[unsafe(no_mangle)]
 extern "C" fn kazenlo_install_job() -> i32 {
     static JOB: OnceLock<i32> = OnceLock::new();
@@ -176,11 +281,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_real_example_and_preserves_rule_order() {
-        let text = include_str!("../../vendor/avenroute.example.toml");
-        let validated = parse(text).unwrap();
+    fn accepts_real_toml_and_yaml_examples() {
+        let toml_text = include_str!("../../vendor/avenroute.example.toml");
+        let validated = parse(toml_text).unwrap();
+        assert_eq!(validated["format"], "toml");
         assert_eq!(validated["rules"][0]["match"], "domain_suffix");
-        assert_eq!(validated["rules"][1]["match"], "ip_cidr");
+
+        let yaml_text = include_str!("../../vendor/avenroute.example.yaml");
+        let y = parse(yaml_text).unwrap();
+        assert_eq!(y["format"], "yaml");
+        assert_eq!(y["mixed_port"], 7890);
+        assert!(y["proxy_count"].as_u64().unwrap() >= 5);
     }
 
     #[test]

@@ -11,8 +11,16 @@ pub fn choose(input: &str) -> Result<Value, String> {
             *slot = unit;
         }
     }
-    let filter: Vec<u16> = "TOML 配置 (*.toml)\0*.toml\0\0".encode_utf16().collect();
-    let extension: Vec<u16> = "toml\0".encode_utf16().collect();
+    let filter: Vec<u16> =
+        "Mihomo / AvenRoute 配置 (*.yaml;*.yml;*.toml)\0*.yaml;*.yml;*.toml\0Mihomo YAML (*.yaml;*.yml)\0*.yaml;*.yml\0TOML 配置 (*.toml)\0*.toml\0所有文件 (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+    let default_ext = if save && input.ends_with(".toml") {
+        "toml\0"
+    } else {
+        "yaml\0"
+    };
+    let extension: Vec<u16> = default_ext.encode_utf16().collect();
     let mut owner = unsafe { GetForegroundWindow() };
     let mut process_id = 0;
     unsafe { GetWindowThreadProcessId(owner, &mut process_id) };

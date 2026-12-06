@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'app_model.dart';
 import 'core_process.dart';
@@ -12,6 +12,15 @@ class Overview extends StatelessWidget {
   const Overview(this.model, this.visit, {super.key});
   final AppModel model;
   final void Function(Destination) visit;
+
+  static String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,6 +39,7 @@ class Overview extends StatelessWidget {
         : core.phase == CorePhase.failed
         ? '重试启动'
         : '启动';
+
     return SingleChildScrollView(
       padding: const EdgeInsets.only(bottom: Desk.group),
       child: Column(
@@ -119,8 +129,53 @@ class Overview extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       header,
+                      const SizedBox(height: 16),
+                      const Divider(),
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 12,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(value: 'rule', label: Text('规则模式')),
+                              ButtonSegment(
+                                value: 'global',
+                                label: Text('全局代理'),
+                              ),
+                              ButtonSegment(
+                                value: 'direct',
+                                label: Text('全局直连'),
+                              ),
+                            ],
+                            selected: {model.routeMode},
+                            showSelectedIcon: false,
+                            onSelectionChanged: model.busy
+                                ? null
+                                : (values) =>
+                                      unawaited(model.setRouteMode(values.single)),
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('Windows 系统代理', style: theme.bodyMedium),
+                              const SizedBox(width: 8),
+                              Switch(
+                                value: model.systemProxy,
+                                onChanged: model.busy
+                                    ? null
+                                    : (val) => unawaited(
+                                        model.setSystemProxy(val),
+                                      ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                       if (cause != null) ...[
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 14),
                         const Divider(),
                         const SizedBox(height: 13),
                         Semantics(
@@ -155,6 +210,29 @@ class Overview extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              _StatChip(
+                label: '累计上传',
+                value: _formatBytes(model.traffic.uploadTotal),
+              ),
+              _StatChip(
+                label: '累计下载',
+                value: _formatBytes(model.traffic.downloadTotal),
+              ),
+              _StatChip(
+                label: '活跃连接',
+                value: '${model.traffic.activeConnections}',
+              ),
+              _StatChip(
+                label: '已加载策略组',
+                value: '${model.proxyGroups.length}',
+              ),
+            ],
+          ),
           const SizedBox(height: Desk.group),
           Semantics(
             header: true,
@@ -164,9 +242,21 @@ class Overview extends StatelessWidget {
           Panel(
             child: Column(
               children: [
-                _Endpoint('SOCKS5', core.socks),
-                const Divider(),
-                _Endpoint('HTTP CONNECT', core.http),
+                if (core.mixed != null || (core.socks == null && core.http == null)) ...[
+                  _Endpoint('Mixed (SOCKS5 + HTTP)', core.mixed),
+                  if (core.socks != null || core.http != null || core.apiUrl != null)
+                    const Divider(),
+                ],
+                if (core.socks != null) ...[
+                  _Endpoint('SOCKS5', core.socks),
+                  if (core.http != null || core.apiUrl != null) const Divider(),
+                ],
+                if (core.http != null) ...[
+                  _Endpoint('HTTP CONNECT', core.http),
+                  if (core.apiUrl != null) const Divider(),
+                ],
+                if (core.apiUrl != null)
+                  _Endpoint('Clash Control API', core.apiUrl),
               ],
             ),
           ),
@@ -206,6 +296,33 @@ class Overview extends StatelessWidget {
             child: Text(model.updateMessage, style: theme.bodySmall),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _StatChip extends StatelessWidget {
+  const _StatChip({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Panel(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: SizedBox(
+          width: 130,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: theme.bodySmall),
+              const SizedBox(height: 4),
+              Text(value, style: Desk.mono.copyWith(fontSize: 16)),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -303,7 +420,7 @@ class _EndpointState extends State<_Endpoint> {
           }
           return Row(
             children: [
-              SizedBox(width: 150, child: label),
+              SizedBox(width: 185, child: label),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(right: 8),

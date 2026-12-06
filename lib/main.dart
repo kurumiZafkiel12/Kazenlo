@@ -6,6 +6,7 @@ import 'app_model.dart';
 import 'config_page.dart';
 import 'logs_page.dart';
 import 'overview.dart';
+import 'proxies_page.dart';
 import 'theme.dart';
 
 Future<void> main() async {
@@ -54,6 +55,7 @@ class Kazenlo extends StatelessWidget {
 
 enum Destination {
   overview('概览', Icons.space_dashboard_outlined),
+  proxies('节点', Icons.hub_outlined),
   config('配置', Icons.tune_rounded),
   logs('日志', Icons.subject_rounded);
 
@@ -97,6 +99,7 @@ class _ShellState extends State<Shell> {
                   excluding: page != destination,
                   child: switch (page) {
                     Destination.overview => Overview(widget.model, visit),
+                    Destination.proxies => ProxiesPage(widget.model),
                     Destination.config => ConfigPage(widget.model),
                     Destination.logs => LogsPage(
                       widget.model,

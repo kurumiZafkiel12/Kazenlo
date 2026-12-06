@@ -70,12 +70,12 @@ void main() {
         await occupied.close();
       }
 
-      final updateSlot = Directory(p.join(temporary.path, 'kernels', '0.0.2'));
+      final updateSlot = Directory(p.join(temporary.path, 'kernels', '0.0.9'));
       await updateSlot.create(recursive: true);
       final wrongVersion = await File(
         p.join(bundle!, 'avenroute.exe'),
       ).copy(p.join(updateSlot.path, 'avenroute.exe'));
-      model.update = CoreRelease('0.0.2', wrongVersion.path);
+      model.update = CoreRelease('0.0.9', wrongVersion.path);
       await model.installUpdate();
       expect(model.version, AppModel.baseline);
       expect(model.running, isTrue);
@@ -103,6 +103,26 @@ void main() {
         p.join(temporary.path, 'settings.json'),
       ).readAsString();
       expect(reloaded, contains('合格配置'));
+
+      // Verify Mihomo YAML node share link import + Clash API runtime control
+      model.replace(
+        const Profile(
+          'mihomo.yaml',
+          'mixed-port: 0\nmode: rule\nexternal-controller: 127.0.0.1:0\n',
+        ),
+      );
+      await model.importNodes(
+        'vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:443?security=reality&sni=www.microsoft.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=01234567#Reality-Test\n'
+        'hysteria2://pass@127.0.0.1:443?sni=hy2.test#Hy2-Test\n',
+        applyNow: true,
+      );
+      expect(model.applyFailure, isNull);
+      expect(model.running, isTrue, reason: model.applyFailure);
+      expect(model.core.mixed, isNotNull);
+      expect(model.core.apiUrl, isNotNull);
+      expect(model.proxyGroups, isNotEmpty);
+      await model.setRouteMode('direct');
+      expect(model.routeMode, 'direct');
     },
   );
 }

@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Flutter = 'flutter',
   [switch]$Offline
 )
@@ -7,10 +7,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Push-Location $PSScriptRoot
 try {
-  $coreVersion = '0.0.1'
-  $sha = '4b44e90cdb94ca14d2e3800d82ecb4146bd351767c7dee15c81c4e441e01df5a'
-  $asset = "avenroute-$coreVersion-windows-x64.zip"
-  if (!(Test-Path vendor/avenroute.exe) -or !(Test-Path vendor/avenroute.example.toml)) {
+  $coreVersion = '0.0.3'
+  $sha = '92346B01D321F45ACE77C2355BF746289E0710FBA5AD8A234601BEC942923AF2'
+  $asset = "avenroute-$coreVersion-windows-x86_64.zip"
+  if (!(Test-Path vendor/avenroute.exe) -or !(Test-Path vendor/avenroute.example.yaml)) {
     New-Item -ItemType Directory -Force vendor | Out-Null
     $zipPath = Join-Path $PSScriptRoot "vendor/$asset"
     if (!(Test-Path -LiteralPath $zipPath)) {
@@ -24,7 +24,7 @@ try {
   $env:KAZENLO_VS = & $vswhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -property installationPath
   if (!$env:KAZENLO_VS) { throw '缺少 Visual Studio C++ x64 工具链。' }
   $cargoMode = if ($Offline) { ' --offline' } else { '' }
-  $cmd = 'call "%KAZENLO_VS%\VC\Auxiliary\Build\vcvars64.bat" && cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path native/Cargo.toml' + $cargoMode
+  $cmd = 'call "%KAZENLO_VS%\VC\Auxiliary\Build\vcvars64.bat" && cargo build --release --target x86_64-pc-windows-msvc --manifest-path native/Cargo.toml' + $cargoMode
   & cmd.exe /d /c $cmd
   if ($LASTEXITCODE -ne 0) { throw "Rust 构建失败（$LASTEXITCODE）。" }
 
@@ -36,4 +36,3 @@ try {
 } finally {
   Pop-Location
 }
-
