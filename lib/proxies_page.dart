@@ -18,6 +18,8 @@ class ProxiesPage extends StatefulWidget {
 }
 
 class _ProxiesPageState extends State<ProxiesPage> {
+  String? _selectedGroup;
+
   AppModel get model => widget.model;
 
   Future<void> _showSubDialog() async {
@@ -135,71 +137,97 @@ class _ProxiesPageState extends State<ProxiesPage> {
     final theme = Theme.of(context).textTheme;
     final colors = Desk.of(context);
     final groups = model.proxyGroups;
+    ProxyNodeInfo? activeGroup;
+    if (groups.isNotEmpty) {
+      activeGroup = groups.firstWhere(
+        (g) => g.name == _selectedGroup,
+        orElse: () => groups.first,
+      );
+    }
+
+    final errorBanner = model.applyFailure;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.only(bottom: Desk.group),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const PageTitle('节点与订阅'),
-          const SizedBox(height: 18),
           Wrap(
-            spacing: 10,
+            spacing: 12,
             runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              FilledButton.icon(
-                onPressed: model.busy ? null : _showSubDialog,
-                icon: const Icon(Icons.cloud_download_outlined, size: 18),
-                label: const Text('订阅链接导入'),
+              const PageTitle('代理'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: model.busy ? null : _showSubDialog,
+                    icon: const Icon(Icons.cloud_download_outlined, size: 17),
+                    label: const Text('订阅链接导入'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: model.busy ? null : _showLinksDialog,
+                    icon: const Icon(Icons.add_link_rounded, size: 17),
+                    label: const Text('粘贴节点'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: model.busy ? null : _importYamlFile,
+                    icon: const Icon(Icons.file_open_outlined, size: 17),
+                    label: const Text('导入 YAML'),
+                  ),
+                  if (activeGroup != null)
+                    OutlinedButton.icon(
+                      onPressed: model.testingDelays
+                          ? null
+                          : () => model.testGroupDelays(activeGroup!.name),
+                      icon: const Icon(Icons.bolt_rounded, size: 17),
+                      label: Text(model.testingDelays ? '测速中…' : '测速'),
+                    ),
+                ],
               ),
-              OutlinedButton.icon(
-                onPressed: model.busy ? null : _showLinksDialog,
-                icon: const Icon(Icons.add_link_rounded, size: 18),
-                label: const Text('粘贴节点链接'),
-              ),
-              OutlinedButton.icon(
-                onPressed: model.busy ? null : _importYamlFile,
-                icon: const Icon(Icons.file_open_outlined, size: 18),
-                label: const Text('导入 YAML 文件'),
-              ),
-              if (model.running)
-                OutlinedButton.icon(
-                  onPressed: model.busy ? null : model.refreshRuntimeState,
-                  icon: const Icon(Icons.refresh, size: 17),
-                  label: const Text('刷新节点'),
-                ),
             ],
           ),
-          if (model.proxyMessage != null) ...[
-            const SizedBox(height: 12),
+          if (errorBanner != null) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.panel,
+                borderRadius: BorderRadius.circular(Desk.radius),
+                border: Border.all(color: colors.bad),
+              ),
+              child: SelectableText(
+                errorBanner,
+                style: theme.bodySmall?.copyWith(color: colors.bad),
+              ),
+            ),
+          ] else if (model.proxyMessage != null) ...[
+            const SizedBox(height: 10),
             SelectableText(
               model.proxyMessage!,
               style: theme.bodySmall?.copyWith(
                 color: model.proxyMessage!.contains('失败')
                     ? colors.bad
-                    : colors.ink,
+                    : colors.muted,
               ),
             ),
           ],
-          const SizedBox(height: 22),
+          const SizedBox(height: 16),
           if (!model.running)
             Panel(
               child: Padding(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(22),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('内核尚未运行', style: theme.titleMedium),
+                    Text('尚未导入节点或内核未启动', style: theme.titleMedium),
                     const SizedBox(height: 6),
                     Text(
-                      '导入订阅或节点后会自动启动 AvenRoute 0.0.3 内核并加载策略组；你也可以直接启动当前配置。',
+                      '点击右上角「订阅链接导入」「粘贴节点」或「导入 YAML」，导入后会自动启动 AvenRoute 内核并展示策略组。',
                       style: theme.bodySmall,
-                    ),
-                    const SizedBox(height: 14),
-                    FilledButton.icon(
-                      onPressed: model.busy ? null : model.toggleCore,
-                      icon: const Icon(Icons.play_arrow_rounded, size: 19),
-                      label: const Text('启动内核'),
                     ),
                   ],
                 ),
@@ -208,97 +236,112 @@ class _ProxiesPageState extends State<ProxiesPage> {
           else if (groups.isEmpty)
             Panel(
               child: Padding(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(22),
                 child: Text(
-                  model.core.apiUrl == null
-                      ? '当前配置未开启 external-controller（或为旧版 TOML），请在 YAML 中配置 external-controller: 127.0.0.1:9090 或通过上方按钮导入节点。'
-                      : '当前配置中没有策略组，已就绪的节点数量：${model.proxies.length}。',
+                  '当前配置（${model.applied.name}）还没有策略组。请点击上方「订阅链接导入」或「导入 YAML」导入你的机场订阅。',
                   style: theme.bodyMedium,
                 ),
               ),
             )
-          else
-            for (final group in groups) ...[
-              _GroupSection(model: model, group: group),
-              const SizedBox(height: 18),
-            ],
+          else ...[
+            // Horizontal pill tab bar for proxy groups (like FlClash / Clash)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final g in groups) ...[
+                    _GroupPill(
+                      label: g.name,
+                      selected: g.name == activeGroup?.name,
+                      onTap: () => setState(() => _selectedGroup = g.name),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (activeGroup != null)
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  for (final member in activeGroup.all)
+                    _NodeCard(
+                      name: member,
+                      type: _prettyType(model.proxies[member]?.type ?? 'Node'),
+                      selected: activeGroup.now == member,
+                      delayMs:
+                          model.liveDelays[member] ??
+                          model.proxies[member]?.delayMs,
+                      onTap: () => model.selectProxy(activeGroup!.name, member),
+                    ),
+                ],
+              ),
+          ],
         ],
       ),
     );
   }
+
+  static String _prettyType(String raw) {
+    switch (raw.toLowerCase()) {
+      case 'ss':
+      case 'shadowsocks':
+        return 'Shadowsocks';
+      case 'vless':
+        return 'Vless';
+      case 'vmess':
+        return 'VMess';
+      case 'trojan':
+        return 'Trojan';
+      case 'hysteria2':
+      case 'hy2':
+        return 'Hysteria2';
+      case 'tuic':
+        return 'TUIC';
+      case 'wireguard':
+      case 'wg':
+        return 'WireGuard';
+      default:
+        return raw;
+    }
+  }
 }
 
-class _GroupSection extends StatelessWidget {
-  const _GroupSection({required this.model, required this.group});
-  final AppModel model;
-  final ProxyNodeInfo group;
+class _GroupPill extends StatelessWidget {
+  const _GroupPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context).textTheme;
     final colors = Desk.of(context);
-    return Panel(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Wrap(
-                  spacing: 10,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(group.name, style: theme.titleMedium),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.selection,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        group.type,
-                        style: theme.bodySmall?.copyWith(color: colors.accent),
-                      ),
-                    ),
-                    if (group.now != null)
-                      Text('当前：${group.now}', style: theme.bodySmall),
-                  ],
-                ),
-                OutlinedButton.icon(
-                  onPressed: model.testingDelays
-                      ? null
-                      : () => model.testGroupDelays(group.name),
-                  icon: const Icon(Icons.speed_rounded, size: 16),
-                  label: Text(model.testingDelays ? '测速中…' : '全组测速'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                for (final member in group.all)
-                  _NodeCard(
-                    name: member,
-                    type: model.proxies[member]?.type ?? 'Node',
-                    selected: group.now == member,
-                    delayMs:
-                        model.liveDelays[member] ??
-                        model.proxies[member]?.delayMs,
-                    onTap: () => model.selectProxy(group.name, member),
-                  ),
-              ],
-            ),
-          ],
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xff2856ca) : colors.panel,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: selected ? const Color(0xff2856ca) : colors.line,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            color: selected ? Colors.white : colors.ink,
+          ),
         ),
       ),
     );
@@ -327,8 +370,8 @@ class _NodeCard extends StatelessWidget {
     final delayText = delayMs == null
         ? ''
         : delayMs! < 0
-        ? '超时'
-        : '${delayMs}ms';
+        ? '失败'
+        : '$delayMs ms';
     final delayColor = delayMs == null
         ? colors.muted
         : delayMs! < 0
@@ -339,13 +382,13 @@ class _NodeCard extends StatelessWidget {
 
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(Desk.radius),
+      borderRadius: BorderRadius.circular(10),
       child: Container(
-        width: 210,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        width: 230,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         decoration: BoxDecoration(
-          color: selected ? colors.selection : colors.canvas,
-          borderRadius: BorderRadius.circular(Desk.radius),
+          color: selected ? colors.selection : colors.panel,
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(
             color: selected ? colors.accent : colors.line,
             width: selected ? 1.5 : 1,
@@ -354,16 +397,30 @@ class _NodeCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.bodyMedium?.copyWith(
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                color: selected ? colors.accent : colors.ink,
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colors.ink,
+                    ),
+                  ),
+                ),
+                if (selected) ...[
+                  const SizedBox(width: 6),
+                  const Icon(
+                    Icons.check_circle_rounded,
+                    size: 18,
+                    color: Color(0xff3b82f6),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 5),
+            const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -371,7 +428,7 @@ class _NodeCard extends StatelessWidget {
                 if (delayText.isNotEmpty)
                   Text(
                     delayText,
-                    style: Desk.mono.copyWith(fontSize: 12, color: delayColor),
+                    style: Desk.mono.copyWith(fontSize: 12.5, color: delayColor),
                   ),
               ],
             ),

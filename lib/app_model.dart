@@ -31,7 +31,7 @@ class AppModel extends ChangeNotifier {
     core = CoreProcess(native, _onCoreChanged, _log);
   }
 
-  static const baseline = '0.0.4';
+  static const baseline = '0.0.5';
   static const logLimit = 1500;
   final NativeCore native;
   final Directory data;
@@ -60,6 +60,7 @@ class AppModel extends ChangeNotifier {
   Timer? _pollTimer;
 
   Map<String, ProxyNodeInfo> proxies = const {};
+  List<String> groupOrder = const [];
   Map<String, int?> liveDelays = {};
   var testingDelays = false;
   TrafficSnapshot traffic = const TrafficSnapshot(
@@ -76,8 +77,22 @@ class AppModel extends ChangeNotifier {
   Profile get example => exampleYaml;
   File get _settings => File(p.join(data.path, 'settings.json'));
 
-  List<ProxyNodeInfo> get proxyGroups =>
-      proxies.values.where((n) => n.isGroup).toList(growable: false);
+  List<ProxyNodeInfo> get proxyGroups {
+    final ordered = <ProxyNodeInfo>[];
+    final seen = <String>{};
+    for (final name in groupOrder) {
+      final node = proxies[name];
+      if (node != null && node.isGroup && seen.add(name)) {
+        ordered.add(node);
+      }
+    }
+    for (final node in proxies.values) {
+      if (node.isGroup && seen.add(node.name)) {
+        ordered.add(node);
+      }
+    }
+    return ordered;
+  }
 
   ClashApiClient? get _api => core.apiUrl == null
       ? null
@@ -108,18 +123,15 @@ class AppModel extends ChangeNotifier {
     await data.create(recursive: true);
 
     final tomlFile = File(p.join(bin, 'avenroute.example.toml'));
-    final yamlFile = File(p.join(bin, 'avenroute.example.yaml'));
     final exampleToml = Profile(
       'avenroute.example.toml',
       await tomlFile.exists()
           ? await tomlFile.readAsString()
           : 'socks5 = "127.0.0.1:1080"\nhttp_connect = "127.0.0.1:8080"\ndefault_action = "direct"\n',
     );
-    final exampleYaml = Profile(
-      'avenroute.example.yaml',
-      await yamlFile.exists()
-          ? await yamlFile.readAsString()
-          : 'mixed-port: 7890\nmode: rule\nexternal-controller: 127.0.0.1:9090\nrules:\n  - MATCH,DIRECT\n',
+    const exampleYaml = Profile(
+      'default.yaml',
+      'mixed-port: 7890\nallow-lan: false\nmode: rule\nexternal-controller: 127.0.0.1:9090\nrules:\n  - MATCH,DIRECT\n',
     );
 
     final instance = await File(
@@ -495,7 +507,9 @@ class AppModel extends ChangeNotifier {
       if (cfg['mode'] is String) {
         routeMode = cfg['mode'] as String;
       }
-      proxies = await api.getProxies();
+      final payload = await api.getProxies();
+      proxies = payload.proxies;
+      groupOrder = payload.groupOrder;
       traffic = await api.getConnections();
       notifyListeners();
     } catch (_) {}
@@ -507,10 +521,58 @@ class AppModel extends ChangeNotifier {
     try {
       traffic = await api.getConnections();
       if (proxies.isEmpty) {
-        proxies = await api.getProxies();
+        final payload = await api.getProxies();
+        proxies = payload.proxies;
+        groupOrder = payload.groupOrder;
       }
       notifyListeners();
     } catch (_) {}
+  }
+
+  Future<int> _allocateFreePort() async {
+    final sock = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = sock.port;
+    await sock.close();
+    return port;
+  }
+
+  Future<String> _prepareYamlForLaunch(String text, ParsedConfig parsed) async {
+    var updated = text;
+    final bindHost = parsed.allowLan ? '0.0.0.0' : '127.0.0.1';
+    if (parsed.mixedPort > 0) {
+      final err = native.portError('$bindHost:${parsed.mixedPort}');
+      if (err == 10048 || err == 10013) {
+        final free = await _allocateFreePort();
+        _log(
+          LogSource.system,
+          'Mixed 端口 ${parsed.mixedPort} 已被其他软件占用，本次运行自动改用 $free。',
+        );
+        updated = updated.replaceFirst(
+          RegExp(r'^mixed-port\s*:.*$', multiLine: true),
+          'mixed-port: $free',
+        );
+      }
+    }
+    if (parsed.externalController != null) {
+      final ctrl = parsed.externalController!;
+      final normalized = ctrl.startsWith(':') ? '127.0.0.1$ctrl' : ctrl;
+      final port = int.tryParse(normalized.substring(normalized.lastIndexOf(':') + 1));
+      if (port != null && port > 0) {
+        final err = native.portError(normalized);
+        if (err == 10048 || err == 10013) {
+          final free = await _allocateFreePort();
+          _log(
+            LogSource.system,
+            'API 端口 $port 已被其他软件占用，本次运行自动改用 127.0.0.1:$free。',
+          );
+          updated = updated.replaceFirst(
+            RegExp(r'^external-controller\s*:.*$', multiLine: true),
+            'external-controller: 127.0.0.1:$free',
+          );
+        }
+      }
+    }
+    return updated;
   }
 
   Future<void> _launch(Profile profile, String version) async {
@@ -518,8 +580,11 @@ class AppModel extends ChangeNotifier {
     _activeSecret = parsed.secret;
     routeMode = parsed.mode;
     final ext = parsed.isYaml ? 'yaml' : 'toml';
+    final launchText = parsed.isYaml
+        ? await _prepareYamlForLaunch(profile.text, parsed)
+        : profile.text;
     final snapshot = File(p.join(data.path, 'running-$pid.$ext'));
-    await snapshot.writeAsString(profile.text, flush: true);
+    await snapshot.writeAsString(launchText, flush: true);
     try {
       await core.launch(_executable(version), snapshot, version, parsed);
     } finally {
@@ -556,6 +621,7 @@ class AppModel extends ChangeNotifier {
       applyFailure = '应用失败。${_message(error)}';
       await _restore(previous, version, wasRunning);
       configurationMessage = applyFailure;
+      proxyMessage = applyFailure;
     }
   }
 

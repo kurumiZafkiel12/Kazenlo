@@ -31,6 +31,12 @@ class TrafficSnapshot {
   final int activeConnections;
 }
 
+class ProxiesPayload {
+  const ProxiesPayload(this.proxies, this.groupOrder);
+  final Map<String, ProxyNodeInfo> proxies;
+  final List<String> groupOrder;
+}
+
 class ClashApiClient {
   ClashApiClient(this.baseUrl, {this.secret});
 
@@ -46,9 +52,12 @@ class ClashApiClient {
     await _request('PATCH', '/configs', body: {'mode': mode});
   }
 
-  Future<Map<String, ProxyNodeInfo>> getProxies() async {
+  Future<ProxiesPayload> getProxies() async {
     final res = await _request('GET', '/proxies') as Map<String, dynamic>?;
     final raw = (res?['proxies'] as Map<String, dynamic>?) ?? {};
+    final order = ((res?['groupOrder'] as List<dynamic>?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
     final out = <String, ProxyNodeInfo>{};
     for (final entry in raw.entries) {
       final map = entry.value as Map<String, dynamic>;
@@ -68,7 +77,7 @@ class ClashApiClient {
         all: all,
       );
     }
-    return out;
+    return ProxiesPayload(out, order);
   }
 
   Future<void> selectProxy(String groupName, String memberName) async {
