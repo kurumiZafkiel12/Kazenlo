@@ -1,0 +1,241 @@
+use crate::http;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const RELEASE: &str = "https://api.github.com/repos/kurumiZafkiel12/avenroute/releases/latest";
+const DOWNLOAD: &str = "https://github.com/kurumiZafkiel12/avenroute/releases/download/";
+const PUBLIC_LATEST: &str = "https://github.com/kurumiZafkiel12/avenroute/releases/latest";
+const TAG_PAGE: &str = "https://github.com/kurumiZafkiel12/avenroute/releases/tag/";
+const EXPANDED_ASSETS: &str =
+    "https://github.com/kurumiZafkiel12/avenroute/releases/expanded_assets/";
+const MAX_METADATA: usize = 1_048_576;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Deserialize)]
+struct Request {
+    version: String,
+    directory: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+    digest: Option<String>,
+    size: usize,
+}
+
+fn version(raw: &str) -> Option<[u32; 3]> {
+    let parts = raw
+        .split('.')
+        .map(|part| {
+            if part.bytes().all(|byte| byte.is_ascii_digit()) {
+                part.parse().ok()
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    parts.try_into().ok()
+}
+
+pub fn stage(input: &str) -> Result<Value, String> {
+    fetch(serde_json::from_str(input).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())
+}
+
+fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
+    let release = http::get(RELEASE, true, MAX_METADATA)
+        .and_then(http::Response::ok)
+        .ok()
+        .and_then(|body| serde_json::from_slice::<Release>(&body).ok());
+    let tag = if let Some(release) = &release {
+        release.tag_name.clone()
+    } else {
+        let page = http::get(PUBLIC_LATEST, false, 0)?;
+        page.location
+            .as_deref()
+            .and_then(|url| url.strip_prefix(TAG_PAGE))
+            .ok_or_else(|| format!("GitHub 发布页没有返回版本标签（HTTP {}）。", page.code))?
+            .to_owned()
+    };
+    let latest = tag.strip_prefix('v').ok_or("发布标签缺少 v 前缀。")?;
+    let latest_version = version(latest).ok_or("发布标签需要三段数字版本号。")?;
+    let installed = version(&request.version).ok_or("本地版本号无效。")?;
+    if latest_version <= installed {
+        return Ok(json!({"version": latest, "available": false}));
+    }
+    let filename = format!("avenroute-{latest}-windows-x64.zip");
+    let url = format!("{DOWNLOAD}{tag}/{filename}");
+    let (expected, size) = if let Some(release) = &release {
+        let asset = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == filename)
+            .ok_or("发布页缺少匹配的 Windows x64 便携包。")?;
+        if asset.browser_download_url != url || asset.size == 0 || asset.size > MAX_BYTES {
+            return Err("发布附件地址或大小无效。".into());
+        }
+        let expected = asset
+            .digest
+            .as_deref()
+            .and_then(|value| value.strip_prefix("sha256:"))
+            .filter(|digest| valid_digest(digest))
+            .ok_or("GitHub 发布附件缺少 SHA-256。")?;
+        (expected.to_owned(), Some(asset.size))
+    } else {
+        // Unauthenticated API quota can be shared by multiple users. The
+        // corresponding public release asset row displays the same digest.
+        let page = http::get(&format!("{EXPANDED_ASSETS}{tag}"), true, MAX_METADATA)?.ok()?;
+        let html = String::from_utf8(page)?;
+        let path = url.strip_prefix("https://github.com").unwrap();
+        let expected = asset_page_digest(&html, path)
+            .ok_or("GitHub 发布页缺少匹配的 Windows x64 附件或 SHA-256。")?;
+        (expected.to_owned(), None)
+    };
+    let archive = http::get(&url, true, MAX_BYTES)?.ok()?;
+    let size = size.unwrap_or(archive.len());
+    stage_verified(archive, size, &expected, &request.directory, latest)
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn asset_page_digest<'a>(html: &'a str, path: &str) -> Option<&'a str> {
+    let (_, rest) = html.split_once(&format!("href=\"{path}\""))?;
+    let (row, _) = rest.split_once("</li>")?;
+    let (_, sha) = row.split_once("sha256:")?;
+    sha.get(..64).filter(|digest| valid_digest(digest))
+}
+fn stage_verified(
+    archive: Vec<u8>,
+    size: usize,
+    expected: &str,
+    directory: &Path,
+    latest: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    if archive.len() != size || format!("{:x}", Sha256::digest(&archive)) != expected {
+        return Err("内核下载的 SHA-256 或文件大小校验失败。".into());
+    }
+
+    let slot = directory.join(latest);
+    fs::create_dir_all(&slot)?;
+    let temporary_zip = slot.join(format!("download-{}.zip", std::process::id()));
+    fs::write(&temporary_zip, archive)?;
+    let extracted = extract(&temporary_zip);
+    let _ = fs::remove_file(temporary_zip);
+    let bytes = extracted?;
+    if !is_x64_pe(&bytes) {
+        return Err("发布包中的内核不是 Windows x64 可执行文件。".into());
+    }
+    let path = slot.join("avenroute.exe");
+    let temporary = slot.join(format!("download-{}.tmp", std::process::id()));
+    {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    Ok(json!({"version": latest, "available": true, "path": path}))
+}
+
+fn extract(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    // Read a single verified archive entry on stdout. No paths are extracted.
+    let system = std::env::var_os("SystemRoot").ok_or("缺少 Windows 系统目录。")?;
+    let mut child = Command::new(PathBuf::from(system).join("System32").join("tar.exe"))
+        .arg("-xOf")
+        .arg(path)
+        .arg("avenroute.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut bytes = Vec::new();
+    let read_result = child
+        .stdout
+        .take()
+        .ok_or("无法读取 ZIP 内容。")?
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes);
+    if read_result.is_err() || bytes.len() > MAX_BYTES {
+        let _ = child.kill();
+    }
+    if !child.wait()?.success()
+        || read_result.is_err()
+        || bytes.is_empty()
+        || bytes.len() > MAX_BYTES
+    {
+        return Err("无法从 ZIP 读取内核，或可执行文件超出大小限制。".into());
+    }
+    Ok(bytes)
+}
+
+fn is_x64_pe(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"MZ") {
+        return false;
+    }
+    let Some(offset) = bytes.get(60..64) else {
+        return false;
+    };
+    let offset = u32::from_le_bytes(offset.try_into().unwrap()) as usize;
+    bytes.get(offset..offset.saturating_add(6)) == Some(b"PE\0\0\x64\x86")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_only_numeric_release_versions() {
+        assert_eq!(version("0.1.2"), Some([0, 1, 2]));
+        assert_eq!(version("0.1.2-rc"), None);
+        assert_eq!(version("0.+1.2"), None);
+        assert_eq!(version("../0.1.2"), None);
+    }
+
+    #[test]
+    fn verifies_and_extracts_official_windows_archive() {
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/avenroute-0.0.1-windows-x64.zip");
+        let archive =
+            fs::read(source).expect("Run build-windows.ps1 to obtain the pinned release.");
+        let directory =
+            std::env::temp_dir().join(format!("kazenlo-release-test-{}", std::process::id()));
+        let size = archive.len();
+        assert!(
+            stage_verified(archive.clone(), size, "wrong-digest", &directory, "0.0.1").is_err()
+        );
+        assert!(!directory.exists());
+        for _ in 0..2 {
+            let staged = stage_verified(
+                archive.clone(),
+                size,
+                "4b44e90cdb94ca14d2e3800d82ecb4146bd351767c7dee15c81c4e441e01df5a",
+                &directory,
+                "0.0.1",
+            )
+            .unwrap();
+            let path = staged["path"].as_str().unwrap();
+            assert!(is_x64_pe(&fs::read(path).unwrap()));
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

@@ -1,0 +1,22 @@
+name: kazenlo
+description: Windows desktop controller for the AvenRoute Rust core.
+publish_to: none
+version: 0.0.1+1
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  ffi: ^2.1.4
+  path: ^1.9.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
