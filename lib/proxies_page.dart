@@ -239,6 +239,7 @@ class _ProxiesPageState extends State<ProxiesPage> {
                       delayMs:
                           model.liveDelays[member] ??
                           model.proxies[member]?.delayMs,
+                      delayError: model.liveDelayErrors[member],
                       onTap: () => model.selectProxy(activeGroup!.name, member),
                     ),
                 ],
@@ -320,6 +321,7 @@ class _NodeCard extends StatelessWidget {
     required this.type,
     required this.selected,
     required this.delayMs,
+    required this.delayError,
     required this.onTap,
   });
 
@@ -327,7 +329,25 @@ class _NodeCard extends StatelessWidget {
   final String type;
   final bool selected;
   final int? delayMs;
+  final String? delayError;
   final VoidCallback onTap;
+
+  static String _shortError(String? err) {
+    if (err == null || err.isEmpty) return '失败';
+    final lower = err.toLowerCase();
+    if (lower.contains('timeout') || lower.contains('timed out')) return '超时';
+    if (lower.contains('auth') || lower.contains('unauthorized') || lower.contains('password')) {
+      return '认证失败';
+    }
+    if (lower.contains('tls') || lower.contains('cert') || lower.contains('handshake') || lower.contains('quic')) {
+      return '握手失败';
+    }
+    if (lower.contains('dns') || lower.contains('resolve')) return 'DNS失败';
+    if (lower.contains('refused') || lower.contains('unreachable')) return '连接拒绝';
+    if (lower.contains('status') || lower.contains('non-http')) return '状态异常';
+    if (lower.contains('unsupported')) return '未支持';
+    return '失败';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -336,7 +356,7 @@ class _NodeCard extends StatelessWidget {
     final delayText = delayMs == null
         ? ''
         : delayMs! < 0
-        ? '失败'
+        ? _shortError(delayError)
         : '$delayMs ms';
     final delayColor = delayMs == null
         ? colors.muted
@@ -346,7 +366,7 @@ class _NodeCard extends StatelessWidget {
         ? colors.good
         : colors.warn;
 
-    return InkWell(
+    final card = InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
@@ -402,5 +422,9 @@ class _NodeCard extends StatelessWidget {
         ),
       ),
     );
+    if (delayMs != null && delayMs! < 0 && delayError != null && delayError!.isNotEmpty) {
+      return Tooltip(message: delayError!, child: card);
+    }
+    return card;
   }
 }

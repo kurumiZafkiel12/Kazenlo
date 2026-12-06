@@ -1,5 +1,7 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
@@ -19,16 +21,22 @@ const PROXY_BYPASS: &str =
 struct SysProxyRequest {
     enable: bool,
     server: Option<String>,
+    state_path: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Deserialize)]
+struct RecoverRequest {
+    state_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ProxySnapshot {
     enable: Option<u32>,
     server: Option<String>,
     override_list: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct SavedSysProxy {
     original: ProxySnapshot,
     owned_server: String,
@@ -60,6 +68,28 @@ fn compute_restore_action(
         }
         None => RestoreAction::DisableOnly,
     }
+}
+
+fn persist_backup(path: &Path, saved: &SavedSysProxy) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    let data = serde_json::to_vec(saved).map_err(|e| e.to_string())?;
+    fs::write(&tmp, data).map_err(|e| format!("写入系统代理备份失败：{e}"))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("保存系统代理备份失败：{e}")
+    })
+}
+
+fn load_backup(path: &Path) -> Option<SavedSysProxy> {
+    let raw = fs::read(path).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn remove_backup(path: &Path) {
+    let _ = fs::remove_file(path);
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -166,6 +196,79 @@ unsafe fn delete_reg_value(hkey: HKEY, name: &str) -> u32 {
     if err == ERROR_FILE_NOT_FOUND { 0 } else { err }
 }
 
+unsafe fn write_snapshot(hkey: HKEY, snap: &ProxySnapshot) -> u32 {
+    let mut err = unsafe { write_reg_dword(hkey, "ProxyEnable", snap.enable.unwrap_or(0)) };
+    if err == 0 {
+        err = match snap.server.as_deref() {
+            Some(s) => unsafe { write_reg_string(hkey, "ProxyServer", s) },
+            None => unsafe { delete_reg_value(hkey, "ProxyServer") },
+        };
+    }
+    if err == 0 {
+        err = match snap.override_list.as_deref() {
+            Some(o) => unsafe { write_reg_string(hkey, "ProxyOverride", o) },
+            None => unsafe { delete_reg_value(hkey, "ProxyOverride") },
+        };
+    }
+    err
+}
+
+fn notify_wininet() {
+    unsafe {
+        InternetSetOptionW(null(), INTERNET_OPTION_SETTINGS_CHANGED, null(), 0);
+        InternetSetOptionW(null(), INTERNET_OPTION_REFRESH, null(), 0);
+    }
+}
+
+pub fn recover(input: &str) -> Result<Value, String> {
+    let req: RecoverRequest = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let path = Path::new(&req.state_path);
+    let Some(saved) = load_backup(path) else {
+        return Ok(json!({ "recovered": false, "skipped_external": false }));
+    };
+
+    let mut hkey: HKEY = null_mut();
+    let subkey = wide(INTERNET_SETTINGS);
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if status != 0 {
+        return Err(format!(
+            "启动恢复时无法打开 Windows Internet Settings 注册表项（{status}）。"
+        ));
+    }
+
+    let current_server = unsafe { read_reg_string(hkey, "ProxyServer") };
+    let (recovered, skipped_external, err) =
+        match compute_restore_action(Some(&saved), current_server.as_deref()) {
+            RestoreAction::Restore(orig) => {
+                let err = unsafe { write_snapshot(hkey, &orig) };
+                (err == 0, false, err)
+            }
+            RestoreAction::SkipExternalChange => (false, true, 0),
+            RestoreAction::DisableOnly => (false, false, 0),
+        };
+    unsafe { RegCloseKey(hkey) };
+
+    if err != 0 {
+        return Err(format!("启动恢复系统代理失败（{err}）。"));
+    }
+    remove_backup(path);
+    if recovered {
+        notify_wininet();
+    }
+    Ok(json!({
+        "recovered": recovered,
+        "skipped_external": skipped_external,
+    }))
+}
+
 pub fn apply(input: &str) -> Result<Value, String> {
     let req: SysProxyRequest = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let mut hkey: HKEY = null_mut();
@@ -190,18 +293,39 @@ pub fn apply(input: &str) -> Result<Value, String> {
     let res = if req.enable {
         let server = req.server.as_deref().unwrap_or("127.0.0.1:7890");
         let mut guard = saved_state().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = guard.as_mut() {
+        let saved_entry = if let Some(existing) = guard.as_mut() {
             existing.owned_server = server.to_owned();
+            existing.clone()
+        } else if let Some(disk_saved) = req
+            .state_path
+            .as_deref()
+            .and_then(|p| load_backup(Path::new(p)))
+        {
+            let updated = SavedSysProxy {
+                original: disk_saved.original,
+                owned_server: server.to_owned(),
+            };
+            *guard = Some(updated.clone());
+            updated
         } else {
             let snapshot = unsafe { read_snapshot(hkey) };
-            *guard = Some(SavedSysProxy {
+            let fresh = SavedSysProxy {
                 original: snapshot,
                 owned_server: server.to_owned(),
-            });
-        }
+            };
+            *guard = Some(fresh.clone());
+            fresh
+        };
         drop(guard);
 
-        unsafe {
+        if let Some(state_path) = req.state_path.as_deref() {
+            if let Err(err) = persist_backup(Path::new(state_path), &saved_entry) {
+                unsafe { RegCloseKey(hkey) };
+                return Err(err);
+            }
+        }
+
+        let err = unsafe {
             let mut err = write_reg_dword(hkey, "ProxyEnable", 1);
             if err == 0 {
                 err = write_reg_string(hkey, "ProxyServer", server);
@@ -210,39 +334,40 @@ pub fn apply(input: &str) -> Result<Value, String> {
                 err = write_reg_string(hkey, "ProxyOverride", PROXY_BYPASS);
             }
             err
+        };
+        if err != 0 {
+            // Roll back partial registry writes immediately
+            let _ = unsafe { write_snapshot(hkey, &saved_entry.original) };
         }
+        err
     } else {
-        let saved = saved_state()
+        let mem_saved = saved_state()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let disk_saved = req
+            .state_path
+            .as_deref()
+            .and_then(|p| load_backup(Path::new(p)));
+        let saved = mem_saved.or(disk_saved);
         let current_server = unsafe { read_reg_string(hkey, "ProxyServer") };
-        match compute_restore_action(saved.as_ref(), current_server.as_deref()) {
+        let err = match compute_restore_action(saved.as_ref(), current_server.as_deref()) {
             RestoreAction::Restore(orig) => {
                 restored = true;
-                unsafe {
-                    let mut err = write_reg_dword(hkey, "ProxyEnable", orig.enable.unwrap_or(0));
-                    if err == 0 {
-                        err = match orig.server.as_deref() {
-                            Some(s) => write_reg_string(hkey, "ProxyServer", s),
-                            None => delete_reg_value(hkey, "ProxyServer"),
-                        };
-                    }
-                    if err == 0 {
-                        err = match orig.override_list.as_deref() {
-                            Some(o) => write_reg_string(hkey, "ProxyOverride", o),
-                            None => delete_reg_value(hkey, "ProxyOverride"),
-                        };
-                    }
-                    err
-                }
+                unsafe { write_snapshot(hkey, &orig) }
             }
             RestoreAction::SkipExternalChange => {
                 skipped_external = true;
                 0
             }
             RestoreAction::DisableOnly => unsafe { write_reg_dword(hkey, "ProxyEnable", 0) },
+        };
+        if err == 0 {
+            if let Some(state_path) = req.state_path.as_deref() {
+                remove_backup(Path::new(state_path));
+            }
         }
+        err
     };
 
     unsafe {
@@ -254,10 +379,7 @@ pub fn apply(input: &str) -> Result<Value, String> {
     }
 
     if !skipped_external {
-        unsafe {
-            InternetSetOptionW(null(), INTERNET_OPTION_SETTINGS_CHANGED, null(), 0);
-            InternetSetOptionW(null(), INTERNET_OPTION_REFRESH, null(), 0);
-        }
+        notify_wininet();
     }
 
     Ok(json!({
@@ -284,22 +406,38 @@ mod tests {
             owned_server: "127.0.0.1:7890".into(),
         };
 
-        // Still owned by Kazenlo -> restore original values
         assert_eq!(
             compute_restore_action(Some(&saved), Some("127.0.0.1:7890")),
             RestoreAction::Restore(orig)
         );
-
-        // Modified externally by another proxy app -> do not clobber
         assert_eq!(
             compute_restore_action(Some(&saved), Some("127.0.0.1:9999")),
             RestoreAction::SkipExternalChange
         );
-
-        // Never enabled in this session -> disable only
         assert_eq!(
             compute_restore_action(None, Some("127.0.0.1:7890")),
             RestoreAction::DisableOnly
         );
+    }
+
+    #[test]
+    fn backup_file_roundtrips_for_crash_recovery() {
+        let path = std::env::temp_dir().join(format!(
+            "kazenlo-sysproxy-backup-test-{}.json",
+            std::process::id()
+        ));
+        let saved = SavedSysProxy {
+            original: ProxySnapshot {
+                enable: Some(1),
+                server: Some("127.0.0.1:10809".into()),
+                override_list: Some("localhost".into()),
+            },
+            owned_server: "127.0.0.1:7890".into(),
+        };
+        persist_backup(&path, &saved).unwrap();
+        let loaded = load_backup(&path).unwrap();
+        assert_eq!(loaded, saved);
+        remove_backup(&path);
+        assert!(load_backup(&path).is_none());
     }
 }

@@ -138,7 +138,16 @@ class ClashApiClient {
       final resp = await req.close().timeout(timeout);
       final raw = await resp.transform(utf8.decoder).join().timeout(timeout);
       if (resp.statusCode >= 400) {
-        throw FormatException('Clash API HTTP ${resp.statusCode}: $raw');
+        String detail = raw.trim();
+        try {
+          final parsed = jsonDecode(raw);
+          if (parsed is Map && parsed['message'] is String) {
+            detail = (parsed['message'] as String).trim();
+          }
+        } catch (_) {}
+        throw FormatException(
+          detail.isNotEmpty ? detail : 'Clash API HTTP ${resp.statusCode}',
+        );
       }
       if (raw.trim().isEmpty) return null;
       return jsonDecode(raw);

@@ -215,6 +215,11 @@ unsafe extern "C" fn kazenlo_sysproxy(input: *const c_char) -> *mut c_char {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn kazenlo_sysproxy_recover(input: *const c_char) -> *mut c_char {
+    unsafe { json_call(input, sysproxy::recover) }
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_port(input: *const c_char) -> *mut c_char {
     unsafe {
         json_call(input, |endpoint| {

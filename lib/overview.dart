@@ -182,21 +182,25 @@ class Overview extends StatelessWidget {
                                   ),
                                 ],
                               ),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text('TUN 网卡', style: theme.bodyMedium),
-                                  Switch(
-                                    value: model.tunEnabled,
-                                    onChanged: model.busy
-                                        ? null
-                                        : (val) => unawaited(
-                                            model.setTunMode(val),
-                                          ),
-                                  ),
-                                ],
+                              Tooltip(
+                                message:
+                                    '实验功能：当前仅转发 IPv4 UDP 流量，需同目录放置 wintun.dll 并以管理员身份运行。',
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text('TUN 网卡（实验）', style: theme.bodyMedium),
+                                    Switch(
+                                      value: model.tunEnabled,
+                                      onChanged: model.busy
+                                          ? null
+                                          : (val) => unawaited(
+                                              model.setTunMode(val),
+                                            ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ],
                           ),

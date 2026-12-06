@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -31,7 +32,7 @@ class AppModel extends ChangeNotifier {
     core = CoreProcess(native, _onCoreChanged, _log);
   }
 
-  static const baseline = '0.1.0';
+  static const baseline = '0.1.1';
   static const logLimit = 1500;
   final NativeCore native;
   final Directory data;
@@ -51,6 +52,8 @@ class AppModel extends ChangeNotifier {
   var busy = false;
   var checking = false;
   var systemProxy = false;
+  var wantSystemProxy = false;
+  var _restartingCore = false;
   var routeMode = 'rule';
   var updateMessage = '启动后检查 GitHub 官方发布。';
   String? configurationMessage;
@@ -64,6 +67,7 @@ class AppModel extends ChangeNotifier {
   Map<String, ProxyNodeInfo> proxies = const {};
   List<String> groupOrder = const [];
   Map<String, int?> liveDelays = {};
+  Map<String, String> liveDelayErrors = {};
   var testingDelays = false;
   TrafficSnapshot traffic = const TrafficSnapshot(
     uploadTotal: 0,
@@ -79,6 +83,7 @@ class AppModel extends ChangeNotifier {
   bool get tunEnabled => running && core.tunDevice != null;
   Profile get example => exampleYaml;
   File get _settings => File(p.join(data.path, 'settings.json'));
+  String get _sysProxyBackupPath => p.join(data.path, 'sysproxy-backup.json');
 
   List<ProxyNodeInfo> get proxyGroups {
     final ordered = <ProxyNodeInfo>[];
@@ -206,6 +211,17 @@ class AppModel extends ChangeNotifier {
       model.profiles = [migrated];
       model.activeProfileId = migrated.id;
     }
+    try {
+      final rec = native.recoverSystemProxy(model._sysProxyBackupPath);
+      if (rec['recovered'] == true) {
+        model._log(
+          LogSource.system,
+          '检测到上次异常退出残留的系统代理，已自动恢复原有 Windows 代理设置。',
+        );
+      }
+    } catch (error) {
+      model._log(LogSource.system, '启动恢复系统代理检查失败：$error');
+    }
     return model;
   }
 
@@ -217,11 +233,15 @@ class AppModel extends ChangeNotifier {
         downloadTotal: 0,
         activeConnections: 0,
       );
-      if (systemProxy) {
+      if (systemProxy && !_restartingCore) {
         try {
-          native.setSystemProxy(enable: false);
+          native.setSystemProxy(
+            enable: false,
+            statePath: _sysProxyBackupPath,
+          );
         } catch (_) {}
         systemProxy = false;
+        wantSystemProxy = false;
       }
     }
     notifyListeners();
@@ -245,7 +265,7 @@ class AppModel extends ChangeNotifier {
     _pollTimer?.cancel();
     if (systemProxy) {
       try {
-        native.setSystemProxy(enable: false);
+        native.setSystemProxy(enable: false, statePath: _sysProxyBackupPath);
       } catch (_) {}
     }
     unawaited(_instance.close());
@@ -351,9 +371,10 @@ class AppModel extends ChangeNotifier {
   Future<void> toggleCore() => _operation(() async {
     applyFailure = null;
     if (core.hasProcess) {
+      wantSystemProxy = false;
       if (systemProxy) {
         try {
-          native.setSystemProxy(enable: false);
+          native.setSystemProxy(enable: false, statePath: _sysProxyBackupPath);
           systemProxy = false;
         } catch (_) {}
       }
@@ -370,19 +391,26 @@ class AppModel extends ChangeNotifier {
 
   Future<void> setSystemProxy(bool enable) => _operation(() async {
     if (enable) {
+      wantSystemProxy = true;
       if (!running) {
         await _launch(applied, version);
         await refreshRuntimeState(restoreSelections: true);
       }
       final server = core.systemProxyAddress;
       if (server == null) {
+        wantSystemProxy = false;
         throw const FormatException('当前配置没有监听 HTTP 或 Mixed 端口，无法开启系统代理。');
       }
-      native.setSystemProxy(enable: true, server: server);
+      native.setSystemProxy(
+        enable: true,
+        server: server,
+        statePath: _sysProxyBackupPath,
+      );
       systemProxy = true;
       _log(LogSource.system, '已开启 Windows 系统代理：$server');
     } else {
-      native.setSystemProxy(enable: false);
+      wantSystemProxy = false;
+      native.setSystemProxy(enable: false, statePath: _sysProxyBackupPath);
       systemProxy = false;
       _log(LogSource.system, '已关闭 Windows 系统代理并恢复原有系统设置。');
     }
@@ -524,16 +552,21 @@ class AppModel extends ChangeNotifier {
     }
   }
 
-  Future<void> testDelay(String proxyName) async {
+  Future<bool> testDelay(String proxyName) async {
     final api = _api;
-    if (api == null || !running) return;
+    if (api == null || !running) return false;
     try {
       final ms = await api.testDelay(proxyName);
       liveDelays[proxyName] = ms;
-    } catch (_) {
+      liveDelayErrors.remove(proxyName);
+      notifyListeners();
+      return ms != null && ms >= 0;
+    } catch (error) {
       liveDelays[proxyName] = -1;
+      liveDelayErrors[proxyName] = _message(error);
+      notifyListeners();
+      return false;
     }
-    notifyListeners();
   }
 
   Future<void> testGroupDelays(String groupName) async {
@@ -543,12 +576,26 @@ class AppModel extends ChangeNotifier {
     proxyMessage = '正在测速「$groupName」…';
     notifyListeners();
     try {
-      await Future.wait(
-        group.all
-            .where((m) => m != 'REJECT')
-            .map((member) => testDelay(member)),
-      );
-      proxyMessage = '「$groupName」测速完成。';
+      final targets = group.all.where((m) => m != 'REJECT').toList();
+      var okCount = 0;
+      var failCount = 0;
+      const batchSize = 6;
+      for (var i = 0; i < targets.length; i += batchSize) {
+        final slice = targets.sublist(
+          i,
+          (i + batchSize).clamp(0, targets.length),
+        );
+        final results = await Future.wait(slice.map(testDelay));
+        for (final ok in results) {
+          if (ok) {
+            okCount++;
+          } else {
+            failCount++;
+          }
+        }
+      }
+      proxyMessage =
+          '「$groupName」测速完成：成功 $okCount / 失败 $failCount（悬停失败卡片可查看原因）。';
     } finally {
       testingDelays = false;
       notifyListeners();
@@ -560,18 +607,26 @@ class AppModel extends ChangeNotifier {
       (item) => item.id == id,
       orElse: () => throw const FormatException('找不到目标配置。'),
     );
+    final previousDraft = draft;
+    final previousSaved = saved;
+    final previousActiveId = activeProfileId;
     final next = target.toProfile();
-    draft = next;
-    activeProfileId = target.id;
-    await _persist(
-      saved: next,
-      activeProfileId: target.id,
-      updateActiveId: true,
-    );
-    saved = next;
     await _applyProfileInternal(next, autoStart: true);
     if (applyFailure == null) {
+      draft = next;
+      saved = next;
+      activeProfileId = target.id;
+      await _persist(
+        saved: next,
+        applied: next,
+        activeProfileId: target.id,
+        updateActiveId: true,
+      );
       configurationMessage = '已切换并应用配置「${target.name}」。';
+    } else {
+      draft = previousDraft;
+      saved = previousSaved;
+      activeProfileId = previousActiveId;
     }
   });
 
@@ -810,8 +865,16 @@ class AppModel extends ChangeNotifier {
     return port;
   }
 
+  static String _generateApiSecret() {
+    final rng = Random.secure();
+    return List.generate(
+      16,
+      (_) => rng.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
   Future<String> _prepareYamlForLaunch(String text, ParsedConfig parsed) async {
-    var updated = text;
+    var updated = text.startsWith('\uFEFF') ? text.substring(1) : text;
     final bindHost = parsed.allowLan ? '0.0.0.0' : '127.0.0.1';
     if (parsed.mixedPort > 0) {
       final err = native.portError('$bindHost:${parsed.mixedPort}');
@@ -828,23 +891,42 @@ class AppModel extends ChangeNotifier {
       }
     }
     if (parsed.externalController != null) {
-      final ctrl = parsed.externalController!;
-      final normalized = ctrl.startsWith(':') ? '127.0.0.1$ctrl' : ctrl;
-      final port = int.tryParse(
-        normalized.substring(normalized.lastIndexOf(':') + 1),
-      );
-      if (port != null && port > 0) {
-        final err = native.portError(normalized);
+      final ctrl = parsed.externalController!.trim();
+      final colonIdx = ctrl.lastIndexOf(':');
+      final rawHost = colonIdx > 0 ? ctrl.substring(0, colonIdx) : '127.0.0.1';
+      var port = colonIdx >= 0
+          ? (int.tryParse(ctrl.substring(colonIdx + 1)) ?? 9090)
+          : 9090;
+      var changedCtrl = rawHost != '127.0.0.1' && rawHost != 'localhost';
+      if (port > 0) {
+        final err = native.portError('127.0.0.1:$port');
         if (err == 10048 || err == 10013) {
           final free = await _allocateFreePort();
           _log(
             LogSource.system,
             'API 端口 $port 已被其他软件占用，本次运行自动改用 127.0.0.1:$free。',
           );
+          port = free;
+          changedCtrl = true;
+        }
+      }
+      if (changedCtrl) {
+        updated = updated.replaceFirst(
+          RegExp(r'^external-controller\s*:.*$', multiLine: true),
+          'external-controller: 127.0.0.1:$port',
+        );
+      }
+      // Enforce loopback-only + per-session random secret if config omits one
+      if (parsed.secret == null || parsed.secret!.isEmpty) {
+        final generated = _generateApiSecret();
+        _activeSecret = generated;
+        if (RegExp(r'^secret\s*:.*$', multiLine: true).hasMatch(updated)) {
           updated = updated.replaceFirst(
-            RegExp(r'^external-controller\s*:.*$', multiLine: true),
-            'external-controller: 127.0.0.1:$free',
+            RegExp(r'^secret\s*:.*$', multiLine: true),
+            'secret: "$generated"',
           );
+        } else {
+          updated = 'secret: "$generated"\n$updated';
         }
       }
     }
@@ -878,8 +960,12 @@ class AppModel extends ChangeNotifier {
   }) async {
     final previous = applied;
     final wasRunning = running || autoStart;
+    final keepSysProxy = wantSystemProxy;
+    _restartingCore = true;
     try {
       if (core.hasProcess) await core.stop();
+      liveDelays.clear();
+      liveDelayErrors.clear();
       await _launch(candidate, version);
       if (!wasRunning) {
         await core.stop();
@@ -890,14 +976,21 @@ class AppModel extends ChangeNotifier {
       applied = candidate;
       applyFailure = null;
       configurationMessage = '已应用配置。';
-      if (systemProxy && core.systemProxyAddress != null) {
-        native.setSystemProxy(enable: true, server: core.systemProxyAddress);
+      if (keepSysProxy && running && core.systemProxyAddress != null) {
+        native.setSystemProxy(
+          enable: true,
+          server: core.systemProxyAddress,
+          statePath: _sysProxyBackupPath,
+        );
+        systemProxy = true;
       }
     } catch (error) {
       applyFailure = '应用失败。${_message(error)}';
       await _restore(previous, version, wasRunning);
       configurationMessage = applyFailure;
       proxyMessage = applyFailure;
+    } finally {
+      _restartingCore = false;
     }
   }
 

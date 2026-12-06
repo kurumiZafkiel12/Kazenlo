@@ -40,12 +40,25 @@ class NativeCore {
     jsonEncode({'raw': raw, 'existing_yaml': existingYaml}),
   );
 
-  void setSystemProxy({required bool enable, String? server}) {
+  void setSystemProxy({
+    required bool enable,
+    String? server,
+    String? statePath,
+  }) {
     _call(
       'kazenlo_sysproxy',
-      jsonEncode({'enable': enable, 'server': server}),
+      jsonEncode({
+        'enable': enable,
+        'server': server,
+        'state_path': statePath,
+      }),
     );
   }
+
+  Map<String, dynamic> recoverSystemProxy(String statePath) => _call(
+    'kazenlo_sysproxy_recover',
+    jsonEncode({'state_path': statePath}),
+  );
 
   static Future<Map<String, dynamic>> fetchSubscription(
     String url, {
