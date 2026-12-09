@@ -12,6 +12,7 @@ struct ImportRequest {
     existing_yaml: Option<String>,
 }
 
+#[cfg(windows)]
 #[derive(Deserialize)]
 struct FetchSubRequest {
     url: String,
@@ -23,6 +24,7 @@ pub fn import_nodes(input: &str) -> Result<JsonValue, String> {
     process_import(&req.raw, req.existing_yaml.as_deref())
 }
 
+#[cfg(windows)]
 pub fn fetch_subscription(input: &str) -> Result<JsonValue, String> {
     let req: FetchSubRequest = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let body = crate::http::fetch_subscription(&req.url, 8 * 1024 * 1024)
@@ -41,7 +43,7 @@ fn process_import(raw: &str, existing_yaml: Option<&str>) -> Result<JsonValue, S
     // 1. If the input is already a full Mihomo/Clash YAML profile, preserve original text safely
     // (avoids breaking airport YAML anchors/comments/merge keys during round-trip serialization)
     if looks_like_mihomo_yaml(trimmed) {
-        let yaml_out = ensure_yaml_text_headers(trimmed);
+        let yaml_out = import_yaml_text(trimmed);
         let proxy_count = count_yaml_proxies(&yaml_out);
         return Ok(json!({
             "yaml": yaml_out,
@@ -61,7 +63,7 @@ fn process_import(raw: &str, existing_yaml: Option<&str>) -> Result<JsonValue, S
     // Check again in case Base64 decoded into a Mihomo YAML
     let decoded_trimmed = lines_text.trim_start_matches('\u{feff}').trim();
     if looks_like_mihomo_yaml(decoded_trimmed) {
-        let yaml_out = ensure_yaml_text_headers(decoded_trimmed);
+        let yaml_out = import_yaml_text(decoded_trimmed);
         let proxy_count = count_yaml_proxies(&yaml_out);
         return Ok(json!({
             "yaml": yaml_out,
@@ -102,6 +104,15 @@ fn process_import(raw: &str, existing_yaml: Option<&str>) -> Result<JsonValue, S
 }
 
 fn looks_like_mihomo_yaml(text: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Ok(doc) = serde_yaml::from_str::<YamlValue>(text)
+        && let Some(map) = doc.as_mapping()
+        && ["proxies", "proxy-groups", "proxy-providers", "rule-providers", "mixed-port",
+            "socks-port", "port", "rules", "mode", "external-controller"]
+            .iter().any(|key| map.contains_key(*key))
+    {
+        return true;
+    }
     text.lines().any(|l| {
         let t = l.trim();
         t.starts_with("proxies:")
@@ -111,6 +122,18 @@ fn looks_like_mihomo_yaml(text: &str) -> bool {
     })
 }
 
+fn import_yaml_text(text: &str) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        text.to_owned()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        ensure_yaml_text_headers(text)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 fn ensure_yaml_text_headers(text: &str) -> String {
     let has_port = text.lines().any(|l| {
         let t = l.trim_start();
@@ -490,6 +513,9 @@ fn parse_vless(url: &Url, index: usize) -> Result<Mapping, String> {
     if let Some(fp) = q.get("fp").filter(|s| !s.is_empty()) {
         m.insert("client-fingerprint".into(), fp.clone().into());
     }
+    if let Some(flow) = q.get("flow").filter(|s| !s.is_empty()) {
+        m.insert("flow".into(), flow.clone().into());
+    }
     if sec == "reality" {
         let mut ropts = Mapping::new();
         if let Some(pbk) = q.get("pbk") {
@@ -542,6 +568,15 @@ fn parse_hysteria2(url: &Url, index: usize) -> Result<Mapping, String> {
     m.insert("password".into(), password.into());
     if let Some(sni) = q.get("sni").filter(|s| !s.is_empty()) {
         m.insert("sni".into(), sni.clone().into());
+    }
+    if let Some(obfs) = q.get("obfs").filter(|s| !s.is_empty()) {
+        m.insert("obfs".into(), obfs.clone().into());
+    }
+    if let Some(obfs_pw) = q.get("obfs-password").filter(|s| !s.is_empty()) {
+        m.insert("obfs-password".into(), obfs_pw.clone().into());
+    }
+    if let Some(mport) = q.get("mport").filter(|s| !s.is_empty()) {
+        m.insert("ports".into(), mport.clone().into());
     }
     if q.get("insecure").is_some_and(|v| v == "1" || v == "true") {
         m.insert("skip-cert-verify".into(), true.into());

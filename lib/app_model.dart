@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'android_bridge.dart';
 import 'clash_api.dart';
 import 'config.dart';
 import 'core_process.dart';
@@ -28,11 +29,18 @@ class AppModel extends ChangeNotifier {
     this.exampleToml,
     this._instance,
   ) {
+    version = bundledVersion;
+    if (Platform.isLinux) {
+      updateMessage = 'Linux 随附 AvenRoute v$version；更新请安装新版 Kazenlo。';
+    }
     saved = applied = draft = exampleYaml;
     core = CoreProcess(native, _onCoreChanged, _log);
   }
 
   static const baseline = '0.1.1';
+  static const linuxBaseline = '0.1.4';
+  static String get bundledVersion =>
+      Platform.isLinux ? linuxBaseline : baseline;
   static const logLimit = 1500;
   final NativeCore native;
   final Directory data;
@@ -63,6 +71,10 @@ class AppModel extends ChangeNotifier {
   CoreRelease? update;
   Timer? _updateTimer;
   Timer? _pollTimer;
+  var _disposed = false;
+  Future<void>? _shutdown;
+  Completer<void>? _activeOperation;
+  int _runtimeGeneration = 0;
 
   Map<String, ProxyNodeInfo> proxies = const {};
   List<String> groupOrder = const [];
@@ -80,6 +92,13 @@ class AppModel extends ChangeNotifier {
   bool get dirty => draft != saved;
   bool get unapplied => draft != applied;
   bool get running => core.phase == CorePhase.running;
+  bool get supportsSystemProxy => Platform.isWindows || Platform.isAndroid;
+  bool get supportsTun => Platform.isWindows;
+  bool get supportsCoreUpdates => Platform.isWindows;
+  String? get manualHttpProxy => running ? core.systemProxyAddress : null;
+  String? get manualSocksProxy =>
+      running ? CoreProcess.localAddress(core.mixed ?? core.socks) : null;
+
   bool get tunEnabled => running && core.tunDevice != null;
   Profile get example => exampleYaml;
   File get _settings => File(p.join(data.path, 'settings.json'));
@@ -106,9 +125,32 @@ class AppModel extends ChangeNotifier {
       ? null
       : ClashApiClient(core.apiUrl!, secret: _activeSecret);
 
-  File _executable(String version) => version == baseline
-      ? File(p.join(bin, 'avenroute.exe'))
-      : File(p.join(data.path, 'kernels', version, 'avenroute.exe'));
+  File _executable(String version) {
+    if (Platform.isAndroid) {
+      return File(p.join(bin, 'libavenroute.so'));
+    }
+    final exeName = Platform.isWindows ? 'avenroute.exe' : 'avenroute';
+    return version == bundledVersion || Platform.isLinux
+        ? File(p.join(bin, exeName)).absolute
+        : File(p.join(data.path, 'kernels', version, exeName));
+  }
+
+  static String _linuxDataHome() {
+    final xdg = Platform.environment['XDG_DATA_HOME'];
+    if (xdg != null && p.isAbsolute(xdg)) return xdg;
+    final home = Platform.environment['HOME'];
+    if (home == null || !p.isAbsolute(home)) {
+      throw StateError('请设置 HOME、XDG_DATA_HOME 或 KAZENLO_DATA_DIR。');
+    }
+    return p.join(home, '.local', 'share');
+  }
+
+  static int? _parsePort(String? address) {
+    if (address == null) return null;
+    final idx = address.lastIndexOf(':');
+    if (idx < 0) return null;
+    return int.tryParse(address.substring(idx + 1));
+  }
 
   static Future<AppModel> load({
     String? bundledDirectory,
@@ -117,18 +159,44 @@ class AppModel extends ChangeNotifier {
     final native = NativeCore(bundledDirectory: bundledDirectory);
     final jobError = native.installJob();
     if (jobError != 0) throw StateError('无法创建 Windows 进程清理任务（$jobError）。');
-    final bin = bundledDirectory ?? p.dirname(Platform.resolvedExecutable);
-    final override = Platform.environment['KAZENLO_DATA_DIR'];
-    final portable = File(p.join(bin, 'portable.enabled')).existsSync();
-    final local =
-        Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path;
-    final data =
-        profileDirectory ??
-        Directory(
-          override ??
-              (portable ? p.join(bin, 'data') : p.join(local, 'Kazenlo')),
-        );
-    await data.create(recursive: true);
+    late final String bin;
+    late final Directory data;
+    if (Platform.isAndroid) {
+      final paths = await AndroidBridge.getPaths();
+      bin = bundledDirectory ?? paths['nativeLibDir']!;
+      data = profileDirectory ?? Directory(paths['filesDir']!);
+    } else {
+      bin = bundledDirectory ?? p.dirname(Platform.resolvedExecutable);
+      final override = Platform.environment['KAZENLO_DATA_DIR'];
+      final portable = File(p.join(bin, 'portable.enabled')).existsSync();
+      data =
+          profileDirectory ??
+          Directory(
+            override ??
+                (portable
+                    ? p.join(bin, 'data')
+                    : Platform.isLinux
+                    ? p.join(_linuxDataHome(), 'kazenlo')
+                    : p.join(
+                        Platform.environment['LOCALAPPDATA'] ??
+                            Directory.systemTemp.path,
+                        'Kazenlo',
+                      )),
+          );
+    }
+    if (Platform.isLinux) {
+      native.privateDirectory(data.absolute.path);
+      final lockPath = p.join(data.absolute.path, 'session.lock');
+      try {
+        native.writePrivateFile(lockPath, '');
+      } on FormatException {
+        // Existing locks must remain on the same inode for other sessions.
+        native.protectPrivateFile(lockPath);
+      }
+      native.protectPrivateFile(p.join(data.absolute.path, 'settings.json'));
+    } else {
+      await data.create(recursive: true);
+    }
 
     final tomlFile = File(p.join(bin, 'avenroute.example.toml'));
     final exampleToml = Profile(
@@ -187,7 +255,9 @@ class AppModel extends ChangeNotifier {
             (k, v) => MapEntry(k.toString(), v.toString()),
           );
         }
-        if (await model._executable(version).exists()) {
+        if (Platform.isLinux) {
+          model.version = bundledVersion;
+        } else if (await model._executable(version).exists()) {
           model.version = version;
         } else {
           model.version = baseline;
@@ -211,13 +281,11 @@ class AppModel extends ChangeNotifier {
       model.profiles = [migrated];
       model.activeProfileId = migrated.id;
     }
+    if (!Platform.isWindows) return model;
     try {
       final rec = native.recoverSystemProxy(model._sysProxyBackupPath);
       if (rec['recovered'] == true) {
-        model._log(
-          LogSource.system,
-          '检测到上次异常退出残留的系统代理，已自动恢复原有 Windows 代理设置。',
-        );
+        model._log(LogSource.system, '检测到上次异常退出残留的系统代理，已自动恢复原有 Windows 代理设置。');
       }
     } catch (error) {
       model._log(LogSource.system, '启动恢复系统代理检查失败：$error');
@@ -227,19 +295,25 @@ class AppModel extends ChangeNotifier {
 
   void _onCoreChanged() {
     if (!running) {
+      _runtimeGeneration++;
       proxies = const {};
+      groupOrder = const [];
       traffic = const TrafficSnapshot(
         uploadTotal: 0,
         downloadTotal: 0,
         activeConnections: 0,
       );
       if (systemProxy && !_restartingCore) {
-        try {
-          native.setSystemProxy(
-            enable: false,
-            statePath: _sysProxyBackupPath,
-          );
-        } catch (_) {}
+        if (Platform.isAndroid) {
+          unawaited(AndroidBridge.stopVpn());
+        } else {
+          try {
+            native.setSystemProxy(
+              enable: false,
+              statePath: _sysProxyBackupPath,
+            );
+          } catch (_) {}
+        }
         systemProxy = false;
         wantSystemProxy = false;
       }
@@ -248,10 +322,12 @@ class AppModel extends ChangeNotifier {
   }
 
   void startUpdates() {
-    _updateTimer ??= Timer.periodic(
-      const Duration(hours: 6),
-      (_) => unawaited(checkUpdates()),
-    );
+    if (supportsCoreUpdates) {
+      _updateTimer ??= Timer.periodic(
+        const Duration(hours: 6),
+        (_) => unawaited(checkUpdates()),
+      );
+    }
     _pollTimer ??= Timer.periodic(
       const Duration(seconds: 2),
       (_) => unawaited(_pollRuntime()),
@@ -260,15 +336,42 @@ class AppModel extends ChangeNotifier {
   }
 
   @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  /// Stop the owned child before an orderly Linux window exit.
+  Future<void> shutdown() => _shutdown ??= _shutdownInternal();
+
+  Future<void> _shutdownInternal() async {
+    _updateTimer?.cancel();
+    _pollTimer?.cancel();
+    final pending = _activeOperation;
+    if (pending != null) await pending.future;
+    await core.stop();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
     _updateTimer?.cancel();
     _pollTimer?.cancel();
     if (systemProxy) {
-      try {
-        native.setSystemProxy(enable: false, statePath: _sysProxyBackupPath);
-      } catch (_) {}
+      if (Platform.isAndroid) {
+        unawaited(AndroidBridge.stopVpn());
+      } else {
+        try {
+          native.setSystemProxy(enable: false, statePath: _sysProxyBackupPath);
+        } catch (_) {}
+      }
     }
-    unawaited(_instance.close());
+    if (Platform.isLinux) {
+      unawaited(
+        shutdown().catchError((Object _) {}).whenComplete(_instance.close),
+      );
+    } else {
+      unawaited(_instance.close());
+    }
     super.dispose();
   }
 
@@ -302,37 +405,50 @@ class AppModel extends ChangeNotifier {
     bool updateActiveId = false,
     Map<String, String>? selectedProxies,
   }) async {
-    final temp = File(p.join(data.path, 'settings-$pid.tmp'));
-    await temp.writeAsString(
-      jsonEncode({
-        'saved': (saved ?? this.saved).toJson(),
-        'applied': (applied ?? this.applied).toJson(),
-        'theme': (theme ?? this.theme).name,
-        'version': version ?? this.version,
-        'profiles': (profiles ?? this.profiles).map((e) => e.toJson()).toList(),
-        'activeProfileId': updateActiveId
-            ? activeProfileId
-            : this.activeProfileId,
-        'selectedProxies': selectedProxies ?? this.selectedProxies,
-      }),
-      flush: true,
+    final temp = File(
+      p.join(data.path, 'settings-$pid-${_generateApiSecret()}.tmp'),
     );
-    await temp.rename(_settings.path);
+    final text = jsonEncode({
+      'saved': (saved ?? this.saved).toJson(),
+      'applied': (applied ?? this.applied).toJson(),
+      'theme': (theme ?? this.theme).name,
+      'version': version ?? this.version,
+      'profiles': (profiles ?? this.profiles).map((e) => e.toJson()).toList(),
+      'activeProfileId': updateActiveId
+          ? activeProfileId
+          : this.activeProfileId,
+      'selectedProxies': selectedProxies ?? this.selectedProxies,
+    });
+    if (Platform.isLinux) {
+      native.writePrivateFile(temp.path, text);
+    } else {
+      await temp.writeAsString(text, flush: true);
+    }
+    try {
+      await temp.rename(_settings.path);
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
   }
 
   Future<void> _operation(Future<void> Function() action) async {
-    if (busy) return;
+    if (busy || _disposed || _shutdown != null) return;
     busy = true;
+    if (Platform.isLinux) applyFailure = null;
+    final completion = _activeOperation = Completer<void>();
     notifyListeners();
     try {
       await action();
     } catch (error) {
       final msg = _message(error);
+      if (Platform.isLinux) applyFailure = msg;
       configurationMessage = msg;
       proxyMessage = msg;
       _log(LogSource.system, msg);
     } finally {
       busy = false;
+      _activeOperation = null;
+      completion.complete();
       notifyListeners();
     }
   }
@@ -373,10 +489,20 @@ class AppModel extends ChangeNotifier {
     if (core.hasProcess) {
       wantSystemProxy = false;
       if (systemProxy) {
-        try {
-          native.setSystemProxy(enable: false, statePath: _sysProxyBackupPath);
-          systemProxy = false;
-        } catch (_) {}
+        if (Platform.isAndroid) {
+          try {
+            await AndroidBridge.stopVpn();
+            systemProxy = false;
+          } catch (_) {}
+        } else {
+          try {
+            native.setSystemProxy(
+              enable: false,
+              statePath: _sysProxyBackupPath,
+            );
+            systemProxy = false;
+          } catch (_) {}
+        }
       }
       await core.stop();
       return;
@@ -390,6 +516,12 @@ class AppModel extends ChangeNotifier {
   });
 
   Future<void> setSystemProxy(bool enable) => _operation(() async {
+    if (!supportsSystemProxy) {
+      wantSystemProxy = systemProxy = false;
+      throw const FormatException(
+        '此平台不支持系统代理。请启动内核后在应用中手动设置本地 HTTP 或 SOCKS5 代理。',
+      );
+    }
     if (enable) {
       wantSystemProxy = true;
       if (!running) {
@@ -399,20 +531,41 @@ class AppModel extends ChangeNotifier {
       final server = core.systemProxyAddress;
       if (server == null) {
         wantSystemProxy = false;
-        throw const FormatException('当前配置没有监听 HTTP 或 Mixed 端口，无法开启系统代理。');
+        throw const FormatException('当前配置没有监听 HTTP 或 Mixed 端口，无法开启代理。');
       }
-      native.setSystemProxy(
-        enable: true,
-        server: server,
-        statePath: _sysProxyBackupPath,
-      );
-      systemProxy = true;
-      _log(LogSource.system, '已开启 Windows 系统代理：$server');
+      if (Platform.isAndroid) {
+        final port = _parsePort(server);
+        if (port == null || port <= 0) {
+          wantSystemProxy = false;
+          throw const FormatException('无法解析本地代理端口。');
+        }
+        final started = await AndroidBridge.startVpn(port);
+        if (!started) {
+          wantSystemProxy = false;
+          throw const FormatException('未授予 Android VPN 权限，已取消开启。');
+        }
+        systemProxy = true;
+        _log(LogSource.system, '已开启 Android VPN 代理（本地端口 $port）');
+      } else {
+        native.setSystemProxy(
+          enable: true,
+          server: server,
+          statePath: _sysProxyBackupPath,
+        );
+        systemProxy = true;
+        _log(LogSource.system, '已开启 Windows 系统代理：$server');
+      }
     } else {
       wantSystemProxy = false;
-      native.setSystemProxy(enable: false, statePath: _sysProxyBackupPath);
-      systemProxy = false;
-      _log(LogSource.system, '已关闭 Windows 系统代理并恢复原有系统设置。');
+      if (Platform.isAndroid) {
+        await AndroidBridge.stopVpn();
+        systemProxy = false;
+        _log(LogSource.system, '已关闭 Android VPN 代理。');
+      } else {
+        native.setSystemProxy(enable: false, statePath: _sysProxyBackupPath);
+        systemProxy = false;
+        _log(LogSource.system, '已关闭 Windows 系统代理并恢复原有系统设置。');
+      }
     }
   });
 
@@ -423,7 +576,9 @@ class AppModel extends ChangeNotifier {
     var replacedEnable = false;
     for (final line in lines) {
       final trimmed = line.trim();
-      if (!line.startsWith(' ') && !line.startsWith('\t') && trimmed.isNotEmpty) {
+      if (!line.startsWith(' ') &&
+          !line.startsWith('\t') &&
+          trimmed.isNotEmpty) {
         if (inTun && !replacedEnable) {
           out.add('  enable: $enable');
           replacedEnable = true;
@@ -453,8 +608,13 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> setTunMode(bool enable) => _operation(() async {
+    if (Platform.isLinux) {
+      throw const FormatException('Linux 版本不启用 TUN；请使用本地 HTTP 或 SOCKS5 代理。');
+    }
     if (!draft.isYaml) {
-      throw const FormatException('TUN 模式需要 Mihomo YAML 配置。请先在「配置」页导入订阅或新建 YAML。');
+      throw const FormatException(
+        'TUN 模式需要 Mihomo YAML 配置。请先在「配置」页导入订阅或新建 YAML。',
+      );
     }
     final previousDraft = draft;
     final previousApplied = applied;
@@ -522,12 +682,20 @@ class AppModel extends ChangeNotifier {
   Future<void> setRouteMode(String mode) async {
     final api = _api;
     if (api == null || !running) {
+      if (Platform.isLinux) {
+        proxyMessage = '请启动启用了控制 API 的 YAML 配置后切换模式。';
+        notifyListeners();
+        return;
+      }
       routeMode = mode;
       notifyListeners();
       return;
     }
+    if (busy || !const {'rule', 'global', 'direct'}.contains(mode)) return;
+    final generation = _runtimeGeneration;
     try {
       await api.patchMode(mode);
+      if (_runtimeGeneration != generation) return;
       routeMode = mode;
       _log(LogSource.system, '已切换运行模式为：$mode');
       notifyListeners();
@@ -539,11 +707,13 @@ class AppModel extends ChangeNotifier {
 
   Future<void> selectProxy(String groupName, String memberName) async {
     final api = _api;
-    if (api == null || !running) return;
+    if (api == null || !running || busy) return;
+    final generation = _runtimeGeneration;
     try {
       await api.selectProxy(groupName, memberName);
+      if (_runtimeGeneration != generation) return;
       selectedProxies[groupName] = memberName;
-      unawaited(_persist(selectedProxies: selectedProxies));
+      await _persist(selectedProxies: selectedProxies);
       proxyMessage = '已将「$groupName」切换为「$memberName」。';
       await refreshRuntimeState();
     } catch (error) {
@@ -611,7 +781,7 @@ class AppModel extends ChangeNotifier {
     final previousSaved = saved;
     final previousActiveId = activeProfileId;
     final next = target.toProfile();
-    await _applyProfileInternal(next, autoStart: true);
+    await _applyProfileInternal(next, autoStart: !Platform.isLinux);
     if (applyFailure == null) {
       draft = next;
       saved = next;
@@ -642,9 +812,13 @@ class AppModel extends ChangeNotifier {
     notifyListeners();
 
     // Fetch & parse first; on any failure, existing profile stays untouched!
-    final rawText = await SubscriptionFetcher.fetch(url);
+    final rawText = await SubscriptionFetcher.fetch(
+      url,
+      httpsOnly: Platform.isLinux,
+    );
     final res = native.importNodes(rawText, existingYaml: null);
     final yaml = res['yaml'] as String;
+    if (Platform.isLinux) native.parse(yaml);
     final added = (res['added'] as int?) ?? 0;
     final updated = existing.copyWith(
       text: yaml,
@@ -663,7 +837,9 @@ class AppModel extends ChangeNotifier {
     } else {
       await _persist(profiles: nextList);
     }
-    configurationMessage = '订阅「${updated.name}」刷新成功（共 $added 个节点）。';
+    if (activeProfileId != updated.id || applyFailure == null) {
+      configurationMessage = '订阅「${updated.name}」刷新成功（共 $added 个节点）。';
+    }
   });
 
   Future<void> deleteProfile(String id) => _operation(() async {
@@ -699,14 +875,59 @@ class AppModel extends ChangeNotifier {
     configurationMessage = '已删除配置。';
   });
 
+  static const _maxLocalConfigBytes = 8 * 1024 * 1024;
+
+  Future<void> importLocalFile(File file) => _operation(() async {
+    if (await FileSystemEntity.type(file.path) != FileSystemEntityType.file) {
+      throw const FormatException('请选择普通配置文件。');
+    }
+    final bytes = <int>[];
+    await for (final chunk in file.openRead()) {
+      if (bytes.length + chunk.length > _maxLocalConfigBytes) {
+        throw const FormatException('配置文件大小不能超过 8 MiB。');
+      }
+      bytes.addAll(chunk);
+    }
+    final source = utf8.decode(bytes);
+    final profile = Profile(p.basename(file.path), source);
+    native.parse(source);
+    await _saveLocalImport(profile);
+  });
+
+  Future<void> _saveLocalImport(Profile profile) async {
+    final stored = StoredProfile(
+      id: 'local-${_generateApiSecret()}',
+      name: profile.name,
+      text: profile.text,
+      updatedAt: DateTime.now().toIso8601String(),
+    );
+    final nextProfiles = [stored, ...profiles];
+    await _persist(
+      saved: profile,
+      profiles: nextProfiles,
+      activeProfileId: stored.id,
+      updateActiveId: true,
+    );
+    profiles = nextProfiles;
+    activeProfileId = stored.id;
+    draft = saved = profile;
+    await _applyProfileInternal(profile);
+  }
+
   Future<void> importNodes(
     String raw, {
     String? profileName,
     bool applyNow = true,
   }) => _operation(() async {
-    final existing = (profileName == null && draft.isYaml) ? draft.text : null;
+    final existing =
+        profileName == null &&
+            draft.isYaml &&
+            !(Platform.isLinux && draft == exampleYaml)
+        ? draft.text
+        : null;
     final res = native.importNodes(raw, existingYaml: existing);
     final yaml = res['yaml'] as String;
+    if (Platform.isLinux) native.parse(yaml);
     final added = (res['added'] as int?) ?? 0;
     final warnings = ((res['warnings'] as List<dynamic>?) ?? const [])
         .map((e) => e.toString())
@@ -740,7 +961,7 @@ class AppModel extends ChangeNotifier {
     proxyMessage = '成功导入 $added 个节点。$warnSuffix';
     configurationMessage = proxyMessage;
     if (applyNow) {
-      await _applyProfileInternal(next, autoStart: true);
+      await _applyProfileInternal(next, autoStart: !Platform.isLinux);
     }
   });
 
@@ -753,9 +974,13 @@ class AppModel extends ChangeNotifier {
     configurationMessage = '正在拉取订阅…';
     proxyMessage = configurationMessage;
     notifyListeners();
-    final rawText = await SubscriptionFetcher.fetch(trimmed);
+    final rawText = await SubscriptionFetcher.fetch(
+      trimmed,
+      httpsOnly: Platform.isLinux,
+    );
     final res = native.importNodes(rawText, existingYaml: null);
     final yaml = res['yaml'] as String;
+    if (Platform.isLinux) native.parse(yaml);
     final added = (res['added'] as int?) ?? 0;
     final warnings = ((res['warnings'] as List<dynamic>?) ?? const [])
         .map((e) => e.toString())
@@ -804,24 +1029,27 @@ class AppModel extends ChangeNotifier {
     configurationMessage = '已从订阅导入「$name」（共 $added 个节点）。$warnSuffix';
     proxyMessage = configurationMessage;
     if (applyNow) {
-      await _applyProfileInternal(next, autoStart: true);
+      await _applyProfileInternal(next, autoStart: !Platform.isLinux);
     }
   });
 
   Future<void> refreshRuntimeState({bool restoreSelections = false}) async {
     final api = _api;
     if (api == null || !running) return;
+    final generation = _runtimeGeneration;
     try {
       final cfg = await api.getConfigs();
+      final payload = await api.getProxies();
+      if (_runtimeGeneration != generation) return;
       if (cfg['mode'] is String) {
         routeMode = cfg['mode'] as String;
       }
-      final payload = await api.getProxies();
       proxies = payload.proxies;
       groupOrder = payload.groupOrder;
       if (restoreSelections && selectedProxies.isNotEmpty) {
         var restoredAny = false;
-        for (final entry in selectedProxies.entries) {
+        for (final entry in selectedProxies.entries.toList()) {
+          if (_runtimeGeneration != generation) return;
           final group = proxies[entry.key];
           if (group != null &&
               group.isGroup &&
@@ -835,11 +1063,14 @@ class AppModel extends ChangeNotifier {
         }
         if (restoredAny) {
           final updated = await api.getProxies();
+          if (_runtimeGeneration != generation) return;
           proxies = updated.proxies;
           groupOrder = updated.groupOrder;
         }
       }
-      traffic = await api.getConnections();
+      final snapshot = await api.getConnections();
+      if (_runtimeGeneration != generation) return;
+      traffic = snapshot;
       notifyListeners();
     } catch (_) {}
   }
@@ -847,10 +1078,14 @@ class AppModel extends ChangeNotifier {
   Future<void> _pollRuntime() async {
     final api = _api;
     if (api == null || !running) return;
+    final generation = _runtimeGeneration;
     try {
-      traffic = await api.getConnections();
+      final snapshot = await api.getConnections();
+      if (_runtimeGeneration != generation) return;
+      traffic = snapshot;
       if (proxies.isEmpty) {
         final payload = await api.getProxies();
+        if (_runtimeGeneration != generation) return;
         proxies = payload.proxies;
         groupOrder = payload.groupOrder;
       }
@@ -878,7 +1113,7 @@ class AppModel extends ChangeNotifier {
     final bindHost = parsed.allowLan ? '0.0.0.0' : '127.0.0.1';
     if (parsed.mixedPort > 0) {
       final err = native.portError('$bindHost:${parsed.mixedPort}');
-      if (err == 10048 || err == 10013) {
+      if (err == 10048 || err == 10013 || err == 98 || err == 13) {
         final free = await _allocateFreePort();
         _log(
           LogSource.system,
@@ -900,7 +1135,7 @@ class AppModel extends ChangeNotifier {
       var changedCtrl = rawHost != '127.0.0.1' && rawHost != 'localhost';
       if (port > 0) {
         final err = native.portError('127.0.0.1:$port');
-        if (err == 10048 || err == 10013) {
+        if (err == 10048 || err == 10013 || err == 98 || err == 13) {
           final free = await _allocateFreePort();
           _log(
             LogSource.system,
@@ -934,15 +1169,33 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> _launch(Profile profile, String version) async {
-    final parsed = ParsedConfig.fromMap(native.parse(profile.text));
+    var parsed = ParsedConfig.fromMap(native.parse(profile.text));
     _activeSecret = parsed.secret;
-    routeMode = parsed.mode;
+    var launchText = profile.text;
     final ext = parsed.isYaml ? 'yaml' : 'toml';
-    final launchText = parsed.isYaml
-        ? await _prepareYamlForLaunch(profile.text, parsed)
-        : profile.text;
-    final snapshot = File(p.join(data.path, 'running-$pid.$ext'));
-    await snapshot.writeAsString(launchText, flush: true);
+    if (parsed.isYaml) {
+      if (Platform.isLinux) {
+        final secret = _generateApiSecret();
+        final runtime = native.prepareLinuxYaml(launchText, secret);
+        launchText = runtime['yaml'] as String;
+        parsed = ParsedConfig.fromMap(native.parse(launchText));
+        _activeSecret = secret;
+        if (runtime['adjusted_mixed_port'] case final int port) {
+          _log(LogSource.system, 'Mixed 端口 $port 不可用，本次运行自动选择空闲端口。');
+        }
+      } else {
+        launchText = await _prepareYamlForLaunch(launchText, parsed);
+      }
+    }
+    routeMode = parsed.mode;
+    final snapshot = File(
+      p.join(data.absolute.path, 'running-$pid-${_generateApiSecret()}.$ext'),
+    );
+    if (Platform.isLinux) {
+      native.writePrivateFile(snapshot.path, launchText);
+    } else {
+      await snapshot.writeAsString(launchText, flush: true);
+    }
     try {
       await core.launch(_executable(version), snapshot, version, parsed);
     } finally {
@@ -959,7 +1212,8 @@ class AppModel extends ChangeNotifier {
     bool autoStart = false,
   }) async {
     final previous = applied;
-    final wasRunning = running || autoStart;
+    final previouslyRunning = running;
+    final wasRunning = previouslyRunning || autoStart;
     final keepSysProxy = wantSystemProxy;
     _restartingCore = true;
     try {
@@ -977,16 +1231,27 @@ class AppModel extends ChangeNotifier {
       applyFailure = null;
       configurationMessage = '已应用配置。';
       if (keepSysProxy && running && core.systemProxyAddress != null) {
-        native.setSystemProxy(
-          enable: true,
-          server: core.systemProxyAddress,
-          statePath: _sysProxyBackupPath,
-        );
-        systemProxy = true;
+        if (Platform.isAndroid) {
+          final port = _parsePort(core.systemProxyAddress);
+          if (port != null && port > 0) {
+            systemProxy = await AndroidBridge.startVpn(port);
+          }
+        } else {
+          native.setSystemProxy(
+            enable: true,
+            server: core.systemProxyAddress,
+            statePath: _sysProxyBackupPath,
+          );
+          systemProxy = true;
+        }
       }
     } catch (error) {
       applyFailure = '应用失败。${_message(error)}';
-      await _restore(previous, version, wasRunning);
+      await _restore(
+        previous,
+        version,
+        Platform.isLinux ? previouslyRunning : wasRunning,
+      );
       configurationMessage = applyFailure;
       proxyMessage = applyFailure;
     } finally {
@@ -1018,6 +1283,7 @@ class AppModel extends ChangeNotifier {
     try {
       if (core.hasProcess) await core.stop();
       await _launch(previous, previousVersion);
+      await refreshRuntimeState(restoreSelections: true);
       applyFailure = '$applyFailure\n已恢复上一份可用配置和内核。';
     } catch (error) {
       applyFailure = '$applyFailure\n恢复失败。${_message(error)}';
@@ -1026,6 +1292,14 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> checkUpdates() async {
+    if (!supportsCoreUpdates && !Platform.isAndroid) return;
+    if (Platform.isAndroid) {
+      update = null;
+      updateMessage =
+          'Android 随附 AvenRoute v$baseline（含 REALITY/Vision 与 Hy2 补丁）。';
+      notifyListeners();
+      return;
+    }
     if (checking) return;
     checking = true;
     updateMessage = '正在检查官方发布…';
@@ -1057,6 +1331,7 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> installUpdate() => _operation(() async {
+    if (!supportsCoreUpdates) return;
     final candidate = update;
     if (candidate == null || checking) return;
     final previous = version;

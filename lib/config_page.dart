@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'android_bridge.dart';
 import 'app_model.dart';
 import 'config.dart';
 import 'main.dart' show Destination;
@@ -74,7 +75,11 @@ class _ConfigPageState extends State<ConfigPage> {
   Future<void> _importSubscriptionFromBar() async {
     final url = _subUrlCtrl.text.trim();
     if (url.isEmpty) {
-      setState(() => _fileMessage = '请输入订阅链接 URL（http:// 或 https://）。');
+      setState(
+        () => _fileMessage = Platform.isLinux
+            ? '请输入 HTTPS 订阅链接。'
+            : '请输入订阅链接 URL（http:// 或 https://）。',
+      );
       return;
     }
     setState(() => _fileMessage = null);
@@ -173,8 +178,47 @@ class _ConfigPageState extends State<ConfigPage> {
     if (await _discardConfirmed() && mounted) _replace(model.exampleToml);
   }
 
+  Future<String?> _linuxPath({String? saveAs}) async {
+    final path = saveAs == null
+        ? await showDialog<String>(
+            context: context,
+            builder: (context) => const _LinuxPathDialog(),
+          )
+        : await showDialog<String>(
+            context: context,
+            builder: (context) => _LinuxPathDialog(saveAs: p.basename(saveAs)),
+          );
+    if (path == null || path.isEmpty) return null;
+    if (!p.isAbsolute(path)) {
+      throw const FormatException('请输入绝对路径，例如 /home/user/config.yaml。');
+    }
+    return path;
+  }
+
   Future<void> _importLocalFile() async {
     try {
+      if (Platform.isLinux) {
+        if (!await _discardConfirmed() || !mounted) return;
+        final path = await _linuxPath();
+        if (path == null || !mounted) return;
+        setState(() => _fileMessage = null);
+        await model.importLocalFile(File(path));
+        return;
+      }
+      if (Platform.isAndroid) {
+        final picked = await AndroidBridge.pickOpenFileText();
+        if (picked == null || !mounted) return;
+        final name = picked['name']!;
+        final source = picked['text']!;
+        if (name.toLowerCase().endsWith('.toml')) {
+          if (mounted && await _discardConfirmed() && mounted) {
+            _replace(Profile(name, source));
+          }
+        } else {
+          await model.importNodes(source, profileName: name, applyNow: true);
+        }
+        return;
+      }
       final path = await NativeCore.chooseFile();
       if (path == null || !mounted) return;
       final input = File(path);
@@ -206,6 +250,23 @@ class _ConfigPageState extends State<ConfigPage> {
         ? 'kazenlo.yaml'
         : 'kazenlo.toml';
     try {
+      if (Platform.isAndroid) {
+        final saved = await AndroidBridge.saveFileText(
+          defaultName,
+          candidate.text,
+        );
+        if (saved && mounted) {
+          setState(() => _fileMessage = '已导出 $defaultName');
+        }
+        return;
+      }
+      if (Platform.isLinux) {
+        final target = await _linuxPath(saveAs: defaultName);
+        if (target == null || !mounted) return;
+        model.native.writePrivateFile(target, candidate.text);
+        setState(() => _fileMessage = '已导出 $target');
+        return;
+      }
       final target = await NativeCore.chooseFile(saveAs: defaultName);
       if (target == null) return;
       await File(target).writeAsString(candidate.text, flush: true);
@@ -275,12 +336,14 @@ class _ConfigPageState extends State<ConfigPage> {
                           enabled: !model.busy,
                           style: Desk.mono,
                           onSubmitted: (_) => _importSubscriptionFromBar(),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             isDense: true,
-                            labelText: '订阅链接 URL',
+                            labelText: Platform.isLinux
+                                ? 'HTTPS 订阅链接'
+                                : '订阅链接 URL',
                             hintText:
                                 '粘贴 Clash / Mihomo YAML 或 Base64 订阅链接，点击右侧导入',
-                            prefixIcon: Icon(
+                            prefixIcon: const Icon(
                               Icons.cloud_download_outlined,
                               size: 18,
                             ),
@@ -404,7 +467,10 @@ class _ConfigPageState extends State<ConfigPage> {
             children: [
               Semantics(
                 header: true,
-                child: Text('当前配置编辑 · ${model.draft.name}', style: theme.titleMedium),
+                child: Text(
+                  '当前配置编辑 · ${model.draft.name}',
+                  style: theme.titleMedium,
+                ),
               ),
               Wrap(
                 spacing: 8,
@@ -587,10 +653,7 @@ class _ConfigPageState extends State<ConfigPage> {
                               header: true,
                               child: Text('分流规则', style: theme.titleMedium),
                             ),
-                            Text(
-                              '从上到下匹配，第一条命中的规则生效。',
-                              style: theme.bodySmall,
-                            ),
+                            Text('从上到下匹配，第一条命中的规则生效。', style: theme.bodySmall),
                           ],
                         ),
                         OutlinedButton.icon(
@@ -737,7 +800,9 @@ class _ProfileCard extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  isRemote ? Icons.cloud_done_outlined : Icons.description_outlined,
+                  isRemote
+                      ? Icons.cloud_done_outlined
+                      : Icons.description_outlined,
                   size: 18,
                   color: active ? colors.accent : colors.muted,
                 ),
@@ -808,6 +873,52 @@ class _ProfileCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _LinuxPathDialog extends StatefulWidget {
+  const _LinuxPathDialog({this.saveAs});
+  final String? saveAs;
+
+  @override
+  State<_LinuxPathDialog> createState() => _LinuxPathDialogState();
+}
+
+class _LinuxPathDialogState extends State<_LinuxPathDialog> {
+  late final _path = TextEditingController(
+    text: widget.saveAs == null
+        ? ''
+        : p.join(Platform.environment['HOME'] ?? '/', widget.saveAs!),
+  );
+
+  @override
+  void dispose() {
+    _path.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.saveAs == null ? '导入本地配置' : '导出到新文件'),
+    content: SizedBox(
+      width: 440,
+      child: TextField(
+        autofocus: true,
+        controller: _path,
+        decoration: const InputDecoration(labelText: '文件绝对路径'),
+        onSubmitted: (value) => Navigator.pop(context, value.trim()),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _path.text.trim()),
+        child: Text(widget.saveAs == null ? '导入' : '导出'),
+      ),
+    ],
+  );
 }
 
 class _Dropdown extends StatelessWidget {

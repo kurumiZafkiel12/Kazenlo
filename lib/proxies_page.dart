@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app_model.dart';
 import 'clash_api.dart';
+import 'core_process.dart';
 import 'main.dart' show Destination;
 import 'theme.dart';
 
@@ -16,240 +17,270 @@ class ProxiesPage extends StatefulWidget {
 
 class _ProxiesPageState extends State<ProxiesPage> {
   String? _selectedGroup;
-  String _search = '';
-  var _showSearch = false;
+  final _search = TextEditingController();
+  bool _refreshing = false;
+  bool _selecting = false;
 
   AppModel get model => widget.model;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context).textTheme;
-    final colors = Desk.of(context);
-    final groups = model.proxyGroups;
-    ProxyNodeInfo? activeGroup;
-    if (groups.isNotEmpty) {
-      activeGroup = groups.firstWhere(
-        (g) => g.name == _selectedGroup,
-        orElse: () => groups.first,
-      );
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _refreshing = true);
+    try {
+      await model.refreshRuntimeState();
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
     }
+  }
 
-    final query = _search.trim().toLowerCase();
-    final visibleMembers = activeGroup == null
-        ? const <String>[]
-        : activeGroup.all
-              .where(
-                (member) =>
-                    query.isEmpty || member.toLowerCase().contains(query),
-              )
-              .toList(growable: false);
+  Future<void> _select(String group, String member) async {
+    setState(() => _selecting = true);
+    try {
+      await model.selectProxy(group, member);
+    } finally {
+      if (mounted) setState(() => _selecting = false);
+    }
+  }
 
-    final errorBanner = model.applyFailure;
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final groups = model.running ? model.proxyGroups : const <ProxyNodeInfo>[];
+    final group = groups.isEmpty
+        ? null
+        : groups.firstWhere(
+            (group) => group.name == _selectedGroup,
+            orElse: () => groups.first,
+          );
+    final query = _search.text.trim().toLowerCase();
+    final members =
+        group?.all
+            .where(
+              (name) => query.isEmpty || name.toLowerCase().contains(query),
+            )
+            .toList(growable: false) ??
+        const <String>[];
+    final ready = model.running && !model.busy;
+    final proxyMessage = model.proxyMessage;
+    final applyFailure = model.applyFailure;
+    final selectable = ready && !_selecting && !_refreshing;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.only(bottom: Desk.group),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Wrap(
-            spacing: 12,
-            runSpacing: 10,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              const PageTitle('代理'),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 940
+            ? 3
+            : constraints.maxWidth >= 510
+            ? 2
+            : 1;
+        return CustomScrollView(
+          key: const PageStorageKey('proxies'),
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (_showSearch)
-                    SizedBox(
-                      width: 200,
-                      child: TextField(
-                        autofocus: true,
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: '筛选节点…',
-                          prefixIcon: const Icon(Icons.search, size: 17),
-                          suffixIcon: IconButton(
-                            tooltip: '关闭筛选',
-                            icon: const Icon(Icons.close, size: 16),
-                            onPressed: () => setState(() {
-                              _search = '';
-                              _showSearch = false;
-                            }),
-                          ),
-                        ),
-                        onChanged: (value) => setState(() => _search = value),
-                      ),
-                    )
+                  const PageTitle('代理'),
+                  const SizedBox(height: 4),
+                  Text('浏览策略组、切换节点并查看延迟。', style: text.bodySmall),
+                  if (applyFailure != null) ...[
+                    const SizedBox(height: Desk.gap),
+                    Notice(
+                      title: '配置或内核错误',
+                      message: applyFailure,
+                      isError: true,
+                    ),
+                  ],
+                  if (proxyMessage != null && proxyMessage != applyFailure) ...[
+                    const SizedBox(height: Desk.gap),
+                    Notice(
+                      title: '代理操作',
+                      message: proxyMessage,
+                      isError:
+                          proxyMessage.startsWith('切换节点失败') ||
+                          proxyMessage.startsWith('切换模式失败'),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  if (group == null)
+                    _empty()
                   else
-                    IconButton(
-                      tooltip: '搜索节点',
-                      onPressed: groups.isEmpty
-                          ? null
-                          : () => setState(() => _showSearch = true),
-                      icon: const Icon(Icons.search_rounded, size: 20),
+                    Panel(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Semantics(
+                              label: '策略组',
+                              child: DropdownButton<String>(
+                                isExpanded: true,
+                                menuMaxHeight: 420,
+                                value: group.name,
+                                items: [
+                                  for (final item in groups)
+                                    DropdownMenuItem(
+                                      value: item.name,
+                                      child: Text(
+                                        item.name,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                ],
+                                onChanged: (value) => setState(() {
+                                  _selectedGroup = value;
+                                  _search.clear();
+                                }),
+                              ),
+                            ),
+                            Text(
+                              '${group.type} · 当前：${group.now ?? "未选择"}',
+                              style: text.bodySmall,
+                            ),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 280,
+                                  child: TextField(
+                                    controller: _search,
+                                    decoration: InputDecoration(
+                                      labelText: '筛选节点',
+                                      prefixIcon: const Icon(
+                                        Icons.search,
+                                        size: 19,
+                                      ),
+                                      suffixIcon: _search.text.isEmpty
+                                          ? null
+                                          : IconButton(
+                                              tooltip: '清除筛选',
+                                              onPressed: () =>
+                                                  setState(_search.clear),
+                                              icon: const Icon(
+                                                Icons.close,
+                                                size: 18,
+                                              ),
+                                            ),
+                                    ),
+                                    onChanged: (_) => setState(() {}),
+                                  ),
+                                ),
+                                FilledButton.icon(
+                                  onPressed: selectable && !model.testingDelays
+                                      ? () => model.testGroupDelays(group.name)
+                                      : null,
+                                  icon: const Icon(
+                                    Icons.bolt_rounded,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    model.testingDelays ? '测速中…' : '测速',
+                                  ),
+                                ),
+                                _refreshButton(),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  if (activeGroup != null)
-                    FilledButton.icon(
-                      onPressed: model.testingDelays
-                          ? null
-                          : () => model.testGroupDelays(activeGroup!.name),
-                      icon: const Icon(Icons.bolt_rounded, size: 17),
-                      label: Text(model.testingDelays ? '测速中…' : '测速'),
+                  if (group != null) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      '节点 · ${members.length} / ${group.all.length}',
+                      style: text.titleMedium,
                     ),
-                  IconButton(
-                    tooltip: '刷新节点状态',
-                    onPressed: model.running ? model.refreshRuntimeState : null,
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
-                  ),
+                    const SizedBox(height: 8),
+                    if (members.isEmpty)
+                      const Notice(title: '没有匹配节点', message: '请尝试其他关键词或清除筛选。'),
+                  ],
                 ],
               ),
-            ],
-          ),
-          if (errorBanner != null) ...[
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: colors.panel,
-                borderRadius: BorderRadius.circular(Desk.radius),
-                border: Border.all(color: colors.bad),
-              ),
-              child: SelectableText(
-                errorBanner,
-                style: theme.bodySmall?.copyWith(color: colors.bad),
-              ),
             ),
-          ] else if (model.proxyMessage != null) ...[
-            const SizedBox(height: 10),
-            SelectableText(
-              model.proxyMessage!,
-              style: theme.bodySmall?.copyWith(
-                color: model.proxyMessage!.contains('失败')
-                    ? colors.bad
-                    : colors.muted,
-              ),
-            ),
-          ],
-          const SizedBox(height: 16),
-          if (!model.running)
-            Panel(
-              child: Padding(
-                padding: const EdgeInsets.all(22),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('内核尚未运行', style: theme.titleMedium),
-                    const SizedBox(height: 6),
-                    Text(
-                      '请先在「配置」页导入订阅链接或切换配置文件，或在「概览」页启动内核。',
-                      style: theme.bodySmall,
-                    ),
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: () => widget.visit(Destination.config),
-                          icon: const Icon(Icons.layers_outlined, size: 17),
-                          label: const Text('前往配置页导入订阅'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: model.busy ? null : model.toggleCore,
-                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                          label: const Text('启动内核'),
+            if (group != null)
+              SliverList.builder(
+                itemCount: (members.length + columns - 1) ~/ columns,
+                itemBuilder: (context, row) => Padding(
+                  padding: const EdgeInsets.only(bottom: Desk.gap),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var col = 0; col < columns; col++) ...[
+                        if (col > 0) const SizedBox(width: Desk.gap),
+                        Expanded(
+                          child: row * columns + col < members.length
+                              ? _node(
+                                  group,
+                                  members[row * columns + col],
+                                  selectable,
+                                )
+                              : const SizedBox.shrink(),
                         ),
                       ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            )
-          else if (groups.isEmpty)
-            Panel(
-              child: Padding(
-                padding: const EdgeInsets.all(22),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('当前配置没有策略组', style: theme.titleMedium),
-                    const SizedBox(height: 6),
-                    Text(
-                      '当前生效配置「${model.applied.name}」不包含代理策略组。请前往「配置」页导入机场订阅或 YAML 配置。',
-                      style: theme.bodySmall,
-                    ),
-                    const SizedBox(height: 14),
-                    FilledButton.icon(
-                      onPressed: () => widget.visit(Destination.config),
-                      icon: const Icon(Icons.layers_outlined, size: 17),
-                      label: const Text('前往配置页'),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else ...[
-            // Horizontal pill tab bar for proxy groups (FlClash / Clash Verge style)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final g in groups) ...[
-                    _GroupPill(
-                      label: g.name,
-                      selected: g.name == activeGroup?.name,
-                      onTap: () => setState(() => _selectedGroup = g.name),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                ],
-              ),
-            ),
-            if (activeGroup != null) ...[
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 12,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    '${activeGroup.type} · 当前：${activeGroup.now ?? "未选择"}',
-                    style: theme.bodySmall,
-                  ),
-                  Text(
-                    '共 ${visibleMembers.length} 个节点',
-                    style: theme.bodySmall,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  for (final member in visibleMembers)
-                    _NodeCard(
-                      name: member,
-                      type: _prettyType(model.proxies[member]?.type ?? 'Node'),
-                      selected: activeGroup.now == member,
-                      delayMs:
-                          model.liveDelays[member] ??
-                          model.proxies[member]?.delayMs,
-                      delayError: model.liveDelayErrors[member],
-                      onTap: () => model.selectProxy(activeGroup!.name, member),
-                    ),
-                ],
-              ),
-            ],
+            const SliverToBoxAdapter(child: SizedBox(height: Desk.group)),
           ],
-        ],
-      ),
+        );
+      },
     );
   }
+
+  Widget _refreshButton() => OutlinedButton.icon(
+    onPressed: model.running && !model.busy && !_refreshing && !_selecting
+        ? _refresh
+        : null,
+    icon: const Icon(Icons.refresh_rounded, size: 18),
+    label: Text(_refreshing ? '刷新中…' : '刷新'),
+  );
+
+  Widget _empty() {
+    final phase = model.core.phase;
+    return Notice(
+      title: model.running ? '暂无策略组' : '内核${phase.label}',
+      message: model.running
+          ? '尚未从「${model.applied.name}」获取到策略组。可刷新状态，或检查配置是否包含策略组。'
+          : '启动内核后即可查看当前配置的策略组。也可先前往配置页导入订阅或文件。',
+      actions: [
+        TextButton.icon(
+          onPressed: () => widget.visit(Destination.config),
+          icon: const Icon(Icons.layers_outlined, size: 18),
+          label: const Text('前往配置页'),
+        ),
+        if (model.running)
+          _refreshButton()
+        else if (!model.core.hasProcess &&
+            phase != CorePhase.starting &&
+            phase != CorePhase.stopping)
+          FilledButton.icon(
+            onPressed: model.busy ? null : model.toggleCore,
+            icon: const Icon(Icons.play_arrow_rounded, size: 19),
+            label: Text(phase == CorePhase.failed ? '重试启动' : '启动内核'),
+          ),
+      ],
+    );
+  }
+
+  Widget _node(ProxyNodeInfo group, String member, bool selectable) =>
+      _NodeCard(
+        name: member,
+        type: _prettyType(model.proxies[member]?.type ?? 'Node'),
+        selected: group.now == member,
+        delayMs: model.liveDelays[member] ?? model.proxies[member]?.delayMs,
+        delayError: model.liveDelayErrors[member],
+        onTap: selectable && group.now != member
+            ? () => _select(group.name, member)
+            : null,
+      );
 
   static String _prettyType(String raw) {
     switch (raw.toLowerCase()) {
@@ -276,45 +307,6 @@ class _ProxiesPageState extends State<ProxiesPage> {
   }
 }
 
-class _GroupPill extends StatelessWidget {
-  const _GroupPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Desk.of(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xff2856ca) : colors.panel,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: selected ? const Color(0xff2856ca) : colors.line,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w600,
-            color: selected ? Colors.white : colors.ink,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _NodeCard extends StatelessWidget {
   const _NodeCard({
     required this.name,
@@ -330,20 +322,27 @@ class _NodeCard extends StatelessWidget {
   final bool selected;
   final int? delayMs;
   final String? delayError;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   static String _shortError(String? err) {
     if (err == null || err.isEmpty) return '失败';
     final lower = err.toLowerCase();
     if (lower.contains('timeout') || lower.contains('timed out')) return '超时';
-    if (lower.contains('auth') || lower.contains('unauthorized') || lower.contains('password')) {
+    if (lower.contains('auth') ||
+        lower.contains('unauthorized') ||
+        lower.contains('password')) {
       return '认证失败';
     }
-    if (lower.contains('tls') || lower.contains('cert') || lower.contains('handshake') || lower.contains('quic')) {
+    if (lower.contains('tls') ||
+        lower.contains('cert') ||
+        lower.contains('handshake') ||
+        lower.contains('quic')) {
       return '握手失败';
     }
     if (lower.contains('dns') || lower.contains('resolve')) return 'DNS失败';
-    if (lower.contains('refused') || lower.contains('unreachable')) return '连接拒绝';
+    if (lower.contains('refused') || lower.contains('unreachable')) {
+      return '连接拒绝';
+    }
     if (lower.contains('status') || lower.contains('non-http')) return '状态异常';
     if (lower.contains('unsupported')) return '未支持';
     return '失败';
@@ -354,7 +353,7 @@ class _NodeCard extends StatelessWidget {
     final colors = Desk.of(context);
     final theme = Theme.of(context).textTheme;
     final delayText = delayMs == null
-        ? ''
+        ? '未测速'
         : delayMs! < 0
         ? _shortError(delayError)
         : '$delayMs ms';
@@ -365,66 +364,66 @@ class _NodeCard extends StatelessWidget {
         : delayMs! < 250
         ? colors.good
         : colors.warn;
-
-    final card = InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        width: 230,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-        decoration: BoxDecoration(
-          color: selected ? colors.selection : colors.panel,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: selected ? colors.accent : colors.line,
-            width: selected ? 1.5 : 1,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(Desk.radius),
+      side: BorderSide(color: selected ? colors.accent : colors.line),
+    );
+    final card = Semantics(
+      selected: selected,
+      child: Material(
+        color: selected ? colors.selection : colors.panel,
+        shape: shape,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          customBorder: shape,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: colors.ink,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
                     ),
-                  ),
+                    if (selected) ...[
+                      const SizedBox(width: 6),
+                      Icon(Icons.check_circle, size: 18, color: colors.accent),
+                    ],
+                  ],
                 ),
-                if (selected) ...[
-                  const SizedBox(width: 6),
-                  const Icon(
-                    Icons.check_circle_rounded,
-                    size: 18,
-                    color: Color(0xff3b82f6),
-                  ),
-                ],
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    Text(type, style: theme.bodySmall),
+                    Text(
+                      delayText,
+                      style: Desk.mono.copyWith(
+                        fontSize: 12.5,
+                        color: delayColor,
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(type, style: theme.bodySmall),
-                if (delayText.isNotEmpty)
-                  Text(
-                    delayText,
-                    style: Desk.mono.copyWith(fontSize: 12.5, color: delayColor),
-                  ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     );
-    if (delayMs != null && delayMs! < 0 && delayError != null && delayError!.isNotEmpty) {
-      return Tooltip(message: delayError!, child: card);
-    }
-    return card;
+    return Tooltip(
+      message: delayMs != null && delayMs! < 0 && delayError != null
+          ? '$name\n$delayError'
+          : name,
+      child: card,
+    );
   }
 }

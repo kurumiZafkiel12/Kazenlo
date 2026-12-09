@@ -1,7 +1,13 @@
+#[cfg(windows)]
 mod dialog;
+#[cfg(windows)]
 mod http;
+#[cfg(target_os = "linux")]
+mod linux;
 mod nodes;
+#[cfg(windows)]
 mod sysproxy;
+#[cfg(windows)]
 mod update;
 
 use ipnet::IpNet;
@@ -10,9 +16,13 @@ use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
 use std::net::{SocketAddr, TcpListener};
 use std::panic::catch_unwind;
+#[cfg(windows)]
 use std::sync::OnceLock;
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+#[cfg(windows)]
 use windows_sys::Win32::System::JobObjects::*;
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
@@ -60,6 +70,12 @@ fn looks_like_yaml(text: &str) -> bool {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
+        }
+        if trimmed == "---"
+            || trimmed.starts_with("--- ")
+            || trimmed.starts_with("%YAML ")
+        {
+            return true;
         }
         if trimmed.starts_with("[[") || trimmed.starts_with('[') {
             return false;
@@ -196,7 +212,14 @@ unsafe extern "C" fn kazenlo_parse(input: *const c_char) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_release(input: *const c_char) -> *mut c_char {
-    unsafe { json_call(input, update::stage) }
+    #[cfg(windows)]
+    {
+        unsafe { json_call(input, update::stage) }
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe { json_call(input, |_| Ok(json!({"available": false}))) }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -206,17 +229,52 @@ unsafe extern "C" fn kazenlo_import_nodes(input: *const c_char) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_fetch_sub(input: *const c_char) -> *mut c_char {
-    unsafe { json_call(input, nodes::fetch_subscription) }
+    #[cfg(windows)]
+    {
+        unsafe { json_call(input, nodes::fetch_subscription) }
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe { json_call(input, |_| Err("此平台请使用 Dart SubscriptionFetcher 拉取订阅。".into())) }
+    }
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_sysproxy(input: *const c_char) -> *mut c_char {
-    unsafe { json_call(input, sysproxy::apply) }
+    #[cfg(windows)]
+    {
+        unsafe { json_call(input, sysproxy::apply) }
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe {
+            json_call(input, |_| Err("当前平台不支持修改系统代理。".into()))
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_sysproxy_recover(input: *const c_char) -> *mut c_char {
-    unsafe { json_call(input, sysproxy::recover) }
+    #[cfg(windows)]
+    {
+        unsafe { json_call(input, sysproxy::recover) }
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe { json_call(input, |_| Ok(json!({"recovered": false}))) }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kazenlo_linux_storage(input: *const c_char) -> *mut c_char {
+    unsafe { json_call(input, linux::storage) }
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kazenlo_linux_launch_yaml(input: *const c_char) -> *mut c_char {
+    unsafe { json_call(input, linux::launch_yaml) }
 }
 
 #[unsafe(no_mangle)]
@@ -236,7 +294,14 @@ unsafe extern "C" fn kazenlo_port(input: *const c_char) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_dialog(input: *const c_char) -> *mut c_char {
-    unsafe { json_call(input, dialog::choose) }
+    #[cfg(windows)]
+    {
+        unsafe { json_call(input, dialog::choose) }
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe { json_call(input, |_| Ok(json!({"path": null}))) }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -248,38 +313,60 @@ unsafe extern "C" fn kazenlo_free(value: *mut c_char) {
 
 #[unsafe(no_mangle)]
 extern "C" fn kazenlo_alive(pid: u32) -> i32 {
-    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if process.is_null() {
-        return 0;
+    #[cfg(windows)]
+    {
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if process.is_null() {
+            return 0;
+        }
+        let alive = unsafe { WaitForSingleObject(process, 0) == WAIT_TIMEOUT };
+        unsafe { CloseHandle(process) };
+        i32::from(alive)
     }
-    let alive = unsafe { WaitForSingleObject(process, 0) == WAIT_TIMEOUT };
-    unsafe { CloseHandle(process) };
-    i32::from(alive)
+    #[cfg(unix)]
+    {
+        if pid == 0 {
+            return 0;
+        }
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == 0 {
+            return 1;
+        }
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        i32::from(err == libc::EPERM)
+    }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn kazenlo_install_job() -> i32 {
-    static JOB: OnceLock<i32> = OnceLock::new();
-    *JOB.get_or_init(|| unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job.is_null() {
-            return std::io::Error::last_os_error().raw_os_error().unwrap_or(1);
-        }
-        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let configured = SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of_val(&info) as u32,
-        );
-        if configured == 0 || AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
-            let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(1);
-            CloseHandle(job);
-            return error;
-        }
+    #[cfg(windows)]
+    {
+        static JOB: OnceLock<i32> = OnceLock::new();
+        *JOB.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return std::io::Error::last_os_error().raw_os_error().unwrap_or(1);
+            }
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&info) as u32,
+            );
+            if configured == 0 || AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
+                let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(1);
+                CloseHandle(job);
+                return error;
+            }
+            0
+        })
+    }
+    #[cfg(not(windows))]
+    {
         0
-    })
+    }
 }
 
 #[cfg(test)]

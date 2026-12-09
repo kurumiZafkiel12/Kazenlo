@@ -52,13 +52,12 @@ class CoreProcess {
   _CoreRun? _current;
   bool get hasProcess => _current != null;
 
-  /// Best local HTTP/Mixed proxy endpoint for Windows System Proxy.
-  String? get systemProxyAddress {
-    final raw = mixed ?? http;
+  String? get systemProxyAddress => localAddress(mixed ?? http);
+
+  static String? localAddress(String? raw) {
     if (raw == null) return null;
-    if (raw.startsWith('0.0.0.0:')) {
-      return '127.0.0.1:${raw.substring(8)}';
-    }
+    if (raw.startsWith('0.0.0.0:')) return '127.0.0.1:${raw.substring(8)}';
+    if (raw.startsWith('[::]:')) return '[::1]:${raw.substring(5)}';
     return raw;
   }
 
@@ -133,10 +132,23 @@ class CoreProcess {
     } catch (failure) {
       if (run != null && _current == run) {
         run.expectedExit = true;
-        await _terminate(run);
+        try {
+          await _terminate(run);
+        } on TimeoutException {
+          error = '内核启动失败且尚未退出，请重试停止。';
+          phase = CorePhase.failed;
+          changed();
+          throw FormatException(error!);
+        }
       }
       final occupied =
-          run?.stderr.any((line) => line.contains('10048')) ?? false;
+          run?.stderr.any(
+            (line) =>
+                line.contains('10048') ||
+                line.contains('Address already in use') ||
+                line.contains('os error 98'),
+          ) ??
+          false;
       error = occupied
           ? _portError(config)
           : run?.stderr.isNotEmpty == true
@@ -170,7 +182,9 @@ class CoreProcess {
           const tunMarker = 'TUN disabled:';
           final markerIndex = line.indexOf(tunMarker);
           if (markerIndex >= 0) {
-            run.tunError = line.substring(markerIndex + tunMarker.length).trim();
+            run.tunError = line
+                .substring(markerIndex + tunMarker.length)
+                .trim();
             if (_current == run) {
               tunError = run.tunError;
               tunDevice = null;
@@ -215,7 +229,14 @@ class CoreProcess {
 
   Future<void> _watch(_CoreRun run) async {
     final code = await run.process.exitCode;
-    await Future.wait<void>([run.stdoutDone.future, run.stderrDone.future]);
+    try {
+      await Future.wait<void>([
+        run.stdoutDone.future,
+        run.stderrDone.future,
+      ]).timeout(const Duration(milliseconds: 500));
+    } on TimeoutException {
+      // Do not let an inherited stdout/stderr pipe hide a dead core.
+    }
     log(LogSource.system, '内核退出码 $code');
     if (_current == run) {
       _current = null;
@@ -238,7 +259,15 @@ class CoreProcess {
 
   Future<void> _terminate(_CoreRun run) async {
     run.process.kill();
-    await run.exited.future.timeout(const Duration(seconds: 5));
+    try {
+      await run.exited.future.timeout(
+        Duration(seconds: Platform.isLinux ? 3 : 5),
+      );
+    } on TimeoutException {
+      if (!Platform.isLinux) rethrow;
+      run.process.kill(ProcessSignal.sigkill);
+      await run.exited.future.timeout(const Duration(seconds: 2));
+    }
   }
 
   Future<void> stop() async {
@@ -271,7 +300,7 @@ class CoreProcess {
       );
       if (port == null || port == 0) continue;
       final code = native.portError(endpoint);
-      if (code == 10048 || code == 10013) {
+      if (code == 10048 || code == 10013 || code == 98 || code == 13) {
         return '端口 $port 已被占用（$endpoint）。';
       }
     }

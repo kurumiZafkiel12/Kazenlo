@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kazenlo
+Comment=Desktop controller for AvenRoute
+Exec=/usr/bin/kazenlo
+Icon=io.github.kurumizafkiel12.kazenlo
+Terminal=false
+Categories=Network;
+StartupWMClass=io.github.kurumizafkiel12.kazenlo

@@ -1,72 +1,96 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Robust subscription HTTP/HTTPS fetcher using Dart's native HttpClient
-/// (full TLS 1.2/1.3, automatic gzip decompression, redirect following,
-/// and direct/proxy fallback).
 class SubscriptionFetcher {
   static const _maxBytes = 12 * 1024 * 1024;
   static const _timeout = Duration(seconds: 20);
 
-  static Future<String> fetch(String rawUrl) async {
-    final trimmed = rawUrl.trim();
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null ||
-        (uri.scheme != 'http' && uri.scheme != 'https') ||
-        uri.host.isEmpty) {
-      throw const FormatException('订阅链接无效，必须以 http:// 或 https:// 开头。');
+  static Future<String> fetch(String rawUrl, {bool httpsOnly = false}) async {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || !_allowed(uri, httpsOnly: httpsOnly)) {
+      throw FormatException(
+        httpsOnly
+            ? '订阅链接必须使用 HTTPS，且不能包含 URL 用户名或密码。'
+            : '订阅链接无效，必须以 http:// 或 https:// 开头。',
+      );
     }
 
-    // Try direct first, then fallback to system environment proxy if direct fails
-    Object? lastError;
-    for (final useDirect in [true, false]) {
+    // Try direct first, then use the environment proxy if configured.
+    for (final direct in [true, false]) {
       try {
-        return await _fetchOnce(uri, direct: useDirect);
-      } catch (err) {
-        lastError = err;
+        return await _fetchOnce(uri, direct: direct);
+      } on FormatException {
+        rethrow;
+      } catch (_) {
+        // Network errors may print the full URI, including a subscription token.
       }
     }
-    throw FormatException('拉取订阅失败：$lastError');
+    throw const FormatException('拉取订阅失败，请检查网络、代理和服务器 TLS 证书。');
   }
+
+  static bool _allowed(Uri uri, {required bool httpsOnly}) =>
+      (uri.scheme == 'https' || (!httpsOnly && uri.scheme == 'http')) &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty;
 
   static Future<String> _fetchOnce(Uri uri, {required bool direct}) async {
     final client = HttpClient()
       ..connectionTimeout = _timeout
       ..autoUncompress = true
-      ..badCertificateCallback = (_, _, _) => true;
-    if (direct) {
-      client.findProxy = (_) => 'DIRECT';
-    }
+      ..findProxy = (uri) =>
+          direct ? 'DIRECT' : HttpClient.findProxyFromEnvironment(uri);
     try {
-      final req = await client.getUrl(uri).timeout(_timeout);
-      req.followRedirects = true;
-      req.maxRedirects = 8;
-      // Mihomo-compatible User-Agent so airport endpoints return Clash/Mihomo YAML directly
-      req.headers.set('User-Agent', 'clash-verge/v2.0.0 mihomo/1.19 Kazenlo/0.0.3');
-      req.headers.set('Accept', '*/*');
+      return await _read(client, uri).timeout(_timeout);
+    } finally {
+      client.close(force: true);
+    }
+  }
 
-      final resp = await req.close().timeout(_timeout);
+  static Future<String> _read(HttpClient client, Uri uri) async {
+    var httpsOnly = uri.scheme == 'https';
+    for (var redirects = 0; redirects <= 8; redirects++) {
+      final req = await client.getUrl(uri);
+      req.followRedirects = false;
+      req.headers.set(
+        'User-Agent',
+        'clash-verge/v2.0.0 mihomo/1.19 Kazenlo/0.0.3',
+      );
+      req.headers.set('Accept', '*/*');
+      final resp = await req.close();
+      if (const {301, 302, 303, 307, 308}.contains(resp.statusCode)) {
+        final location = resp.headers.value(HttpHeaders.locationHeader);
+        final target = location == null || location.isEmpty
+            ? null
+            : Uri.tryParse(location);
+        if (target == null) {
+          throw const FormatException('订阅重定向缺少有效的目标地址。');
+        }
+        final next = uri.resolveUri(target);
+        if (!_allowed(next, httpsOnly: httpsOnly)) {
+          throw const FormatException('订阅重定向的目标无效或不安全。');
+        }
+        await resp.drain<void>();
+        uri = next;
+        httpsOnly = httpsOnly || uri.scheme == 'https';
+        continue;
+      }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw FormatException('订阅服务器返回 HTTP ${resp.statusCode}');
       }
-
       final bytes = <int>[];
-      await for (final chunk in resp.timeout(_timeout)) {
-        bytes.addAll(chunk);
-        if (bytes.length > _maxBytes) {
+      await for (final chunk in resp) {
+        if (bytes.length + chunk.length > _maxBytes) {
           throw const FormatException('订阅内容超过 12 MiB 限制。');
         }
+        bytes.addAll(chunk);
       }
       var text = utf8.decode(bytes, allowMalformed: true);
-      if (text.startsWith('\uFEFF')) {
-        text = text.substring(1);
-      }
+      if (text.startsWith('\uFEFF')) text = text.substring(1);
       if (text.trim().isEmpty) {
         throw const FormatException('订阅服务器返回了空内容。');
       }
       return text;
-    } finally {
-      client.close(force: true);
     }
+    throw const FormatException('订阅重定向次数过多。');
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 class Desk {
@@ -26,20 +28,20 @@ class Desk {
       good,
       warn,
       bad;
-  static const radius = 6.0;
+  static const radius = 10.0;
   static const gap = 12.0;
   static const group = 28.0;
   static const mono = TextStyle(
     fontFamily: 'Cascadia Mono',
-    fontFamilyFallback: ['Consolas', 'Microsoft YaHei UI'],
+    fontFamilyFallback: ['Consolas', 'DejaVu Sans Mono', 'Noto Sans CJK SC'],
     fontSize: 14,
     height: 1.45,
   );
 
   static const dark = Desk(
-    Color(0xff171a20),
-    Color(0xff1c2028),
-    Color(0xff1d222b),
+    Color(0xff111722),
+    Color(0xff151e2c),
+    Color(0xff1a2535),
     Color(0xffedf0f6),
     Color(0xffacb5c6),
     Color(0xff333b49),
@@ -51,9 +53,9 @@ class Desk {
   );
 
   static const light = Desk(
-    Color(0xfff3f5f9),
-    Color(0xffe9edf4),
-    Color(0xfffbfcfe),
+    Color(0xfff4f6fb),
+    Color(0xffedf1f8),
+    Color(0xffffffff),
     Color(0xff1b2434),
     Color(0xff526077),
     Color(0xffcbd3e0),
@@ -112,8 +114,13 @@ class Desk {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: colors.canvas,
-      fontFamily: 'Segoe UI',
-      fontFamilyFallback: const ['Microsoft YaHei UI', 'Microsoft YaHei'],
+      fontFamily: Platform.isWindows ? 'Segoe UI' : null,
+      fontFamilyFallback: const [
+        'Microsoft YaHei UI',
+        'Microsoft YaHei',
+        'Noto Sans CJK SC',
+        'WenQuanYi Zen Hei',
+      ],
       focusColor: colors.accent.withValues(alpha: .25),
       hoverColor: colors.accent.withValues(alpha: .10),
       filledButtonTheme: FilledButtonThemeData(
@@ -178,7 +185,7 @@ class Desk {
         headlineMedium: TextStyle(
           color: colors.ink,
           fontSize: 30,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w700,
         ),
         titleMedium: TextStyle(
           color: colors.ink,
@@ -190,7 +197,10 @@ class Desk {
         bodySmall: TextStyle(color: colors.muted, fontSize: 13, height: 1.42),
       ),
       pageTransitionsTheme: const PageTransitionsTheme(
-        builders: {TargetPlatform.windows: _InstantTransitions()},
+        builders: {
+          TargetPlatform.windows: _InstantTransitions(),
+          TargetPlatform.linux: _InstantTransitions(),
+        },
       ),
     );
   }
@@ -222,6 +232,72 @@ class Panel extends StatelessWidget {
         borderRadius: BorderRadius.circular(Desk.radius),
       ),
       child: child,
+    );
+  }
+}
+
+class Notice extends StatelessWidget {
+  const Notice({
+    required this.title,
+    required this.message,
+    this.isError = false,
+    this.actions = const [],
+    super.key,
+  });
+
+  final String title;
+  final String message;
+  final bool isError;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Desk.of(context);
+    final tone = isError ? colors.bad : colors.accent;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(tone.withValues(alpha: .07), colors.panel),
+        border: Border.all(color: tone.withValues(alpha: .55)),
+        borderRadius: BorderRadius.circular(Desk.radius),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        isError ? Icons.error_outline : Icons.info_outline,
+                        size: 19,
+                        color: tone,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: tone,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  SelectableText(message),
+                ],
+              ),
+            ),
+            if (actions.isNotEmpty) Wrap(spacing: 8, children: actions),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -11,12 +11,18 @@ typedef _FreeNative = Void Function(Pointer<Utf8>);
 
 class NativeCore {
   NativeCore({String? bundledDirectory})
-    : _library = DynamicLibrary.open(
-        p.join(
-          bundledDirectory ?? p.dirname(Platform.resolvedExecutable),
-          'kazenlo_native.dll',
-        ),
-      );
+    : _library = _openLibrary(bundledDirectory);
+
+  static DynamicLibrary _openLibrary(String? bundledDirectory) {
+    if (Platform.isAndroid) {
+      return DynamicLibrary.open('libkazenlo_native.so');
+    }
+    final dir = bundledDirectory ?? p.dirname(Platform.resolvedExecutable);
+    final fileName = Platform.isWindows
+        ? 'kazenlo_native.dll'
+        : 'libkazenlo_native.so';
+    return DynamicLibrary.open(p.join(dir, fileName));
+  }
 
   final DynamicLibrary _library;
 
@@ -29,6 +35,25 @@ class NativeCore {
         'kazenlo_alive',
       )(pid) ==
       1;
+
+  void privateDirectory(String path) => _linuxStorage('directory', path);
+
+  void protectPrivateFile(String path) => _linuxStorage('protect', path);
+
+  void writePrivateFile(String path, String text) =>
+      _linuxStorage('write', path, text);
+
+  void _linuxStorage(String action, String path, [String? text]) {
+    _call(
+      'kazenlo_linux_storage',
+      jsonEncode({'action': action, 'path': path, 'text': ?text}),
+    );
+  }
+
+  Map<String, dynamic> prepareLinuxYaml(String text, String secret) => _call(
+    'kazenlo_linux_launch_yaml',
+    jsonEncode({'text': text, 'secret': secret}),
+  );
 
   Map<String, dynamic> parse(String text) => _call('kazenlo_parse', text);
 
@@ -47,18 +72,12 @@ class NativeCore {
   }) {
     _call(
       'kazenlo_sysproxy',
-      jsonEncode({
-        'enable': enable,
-        'server': server,
-        'state_path': statePath,
-      }),
+      jsonEncode({'enable': enable, 'server': server, 'state_path': statePath}),
     );
   }
 
-  Map<String, dynamic> recoverSystemProxy(String statePath) => _call(
-    'kazenlo_sysproxy_recover',
-    jsonEncode({'state_path': statePath}),
-  );
+  Map<String, dynamic> recoverSystemProxy(String statePath) =>
+      _call('kazenlo_sysproxy_recover', jsonEncode({'state_path': statePath}));
 
   static Future<Map<String, dynamic>> fetchSubscription(
     String url, {

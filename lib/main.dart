@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +15,24 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     final model = await AppModel.load();
+    if (Platform.isLinux) {
+      AppLifecycleListener(
+        onExitRequested: () async {
+          try {
+            await model.shutdown();
+          } catch (error, stack) {
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: error,
+                stack: stack,
+                context: ErrorDescription('while stopping the Kazenlo core'),
+              ),
+            );
+          }
+          return AppExitResponse.exit;
+        },
+      );
+    }
     runApp(Kazenlo(model));
     model.startUpdates();
   } catch (error) {
@@ -23,9 +43,16 @@ Future<void> main() async {
         darkTheme: Desk.theme(Brightness.dark),
         home: Scaffold(
           body: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: SelectableText('Kazenlo 初始化失败。\n$error'),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 620),
+                child: Notice(
+                  title: 'Kazenlo 初始化失败',
+                  message: '$error',
+                  isError: true,
+                ),
+              ),
             ),
           ),
         ),
@@ -74,43 +101,131 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   Destination destination = Destination.overview;
+  final _contentKey = GlobalKey();
 
   void visit(Destination value) => setState(() => destination = value);
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: LayoutBuilder(
-      builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 840;
-        final minimal = constraints.maxWidth < 530;
-        final colors = Desk.of(context);
-        final inset = wide
-            ? 36.0
-            : minimal
-            ? 14.0
-            : 22.0;
-        final content = IndexedStack(
-          index: destination.index,
-          children: [
-            for (final page in Destination.values)
-              ExcludeFocus(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final mobile = Platform.isAndroid
+          ? constraints.maxWidth < 600
+          : constraints.maxWidth < 500;
+      final wide = constraints.maxWidth >= 840;
+      final minimal = constraints.maxWidth < 530;
+      final colors = Desk.of(context);
+      final inset = wide
+          ? 36.0
+          : minimal
+          ? 14.0
+          : 22.0;
+      final pages = IndexedStack(
+        index: destination.index,
+        children: [
+          for (final page in Destination.values)
+            ExcludeFocus(
+              excluding: page != destination,
+              child: ExcludeSemantics(
                 excluding: page != destination,
-                child: ExcludeSemantics(
-                  excluding: page != destination,
-                  child: switch (page) {
-                    Destination.overview => Overview(widget.model, visit),
-                    Destination.proxies => ProxiesPage(widget.model, visit),
-                    Destination.config => ConfigPage(widget.model, visit),
-                    Destination.logs => LogsPage(
-                      widget.model,
-                      active: destination == page,
-                    ),
-                  },
-                ),
+                child: switch (page) {
+                  Destination.overview => Overview(widget.model, visit),
+                  Destination.proxies => ProxiesPage(widget.model, visit),
+                  Destination.config => ConfigPage(widget.model, visit),
+                  Destination.logs => LogsPage(
+                    widget.model,
+                    active: destination == page,
+                  ),
+                },
               ),
-          ],
+            ),
+        ],
+      );
+
+      // Keep active editors and search fields mounted across layout changes.
+      final content = SizedBox.expand(key: _contentKey, child: pages);
+
+      final themeButton = PopupMenuButton<ThemeMode>(
+        tooltip: (wide && !mobile) ? '' : '外观主题',
+        enabled: !widget.model.busy,
+        initialValue: widget.model.theme,
+        onSelected: (value) => unawaited(widget.model.setTheme(value)),
+        itemBuilder: (context) => const [
+          PopupMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
+          PopupMenuItem(value: ThemeMode.light, child: Text('浅色')),
+          PopupMenuItem(value: ThemeMode.dark, child: Text('深色')),
+        ],
+        icon: (wide && !mobile)
+            ? null
+            : const Icon(Icons.contrast_outlined, size: 20),
+        child: (wide && !mobile)
+            ? const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                child: Row(
+                  children: [
+                    Icon(Icons.contrast_outlined, size: 18),
+                    SizedBox(width: 10),
+                    Flexible(child: Text('外观主题')),
+                  ],
+                ),
+              )
+            : null,
+      );
+
+      if (mobile) {
+        return Scaffold(
+          appBar: AppBar(
+            backgroundColor: colors.rail,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            titleSpacing: 16,
+            title: Row(
+              children: [
+                Image.asset(
+                  'assets/app_icon.png',
+                  width: 24,
+                  height: 24,
+                  filterQuality: FilterQuality.high,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Kazenlo',
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    color: colors.ink,
+                    letterSpacing: -.35,
+                  ),
+                ),
+              ],
+            ),
+            actions: [themeButton, const SizedBox(width: 4)],
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(1),
+              child: Container(height: 1, color: colors.line),
+            ),
+          ),
+          body: SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(inset, 14, inset, 0),
+              child: content,
+            ),
+          ),
+          bottomNavigationBar: NavigationBar(
+            backgroundColor: colors.rail,
+            indicatorColor: colors.selection,
+            selectedIndex: destination.index,
+            onDestinationSelected: (i) => visit(Destination.values[i]),
+            destinations: [
+              for (final page in Destination.values)
+                NavigationDestination(icon: Icon(page.icon), label: page.label),
+            ],
+          ),
         );
-        return FocusTraversalGroup(
+      }
+
+      return Scaffold(
+        body: FocusTraversalGroup(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -161,6 +276,14 @@ class _ShellState extends State<Shell> {
                         ],
                       ),
                     ),
+                    if (wide)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 0, 9),
+                        child: Text(
+                          '工作区',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
                     Expanded(
                       child: SingleChildScrollView(
                         child: Column(
@@ -214,55 +337,30 @@ class _ShellState extends State<Shell> {
                     ),
                     const Divider(),
                     const SizedBox(height: 7),
-                    PopupMenuButton<ThemeMode>(
-                      tooltip: wide ? '' : '外观主题',
-                      enabled: !widget.model.busy,
-                      initialValue: widget.model.theme,
-                      onSelected: (value) =>
-                          unawaited(widget.model.setTheme(value)),
-                      itemBuilder: (context) => const [
-                        PopupMenuItem(
-                          value: ThemeMode.system,
-                          child: Text('跟随系统'),
-                        ),
-                        PopupMenuItem(
-                          value: ThemeMode.light,
-                          child: Text('浅色'),
-                        ),
-                        PopupMenuItem(value: ThemeMode.dark, child: Text('深色')),
-                      ],
-                      icon: wide
-                          ? null
-                          : const Icon(Icons.contrast_outlined, size: 20),
-                      child: wide
-                          ? const Padding(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 11,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.contrast_outlined, size: 18),
-                                  SizedBox(width: 10),
-                                  Flexible(child: Text('外观主题')),
-                                ],
-                              ),
-                            )
-                          : null,
-                    ),
+                    themeButton,
                   ],
                 ),
               ),
               Expanded(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(inset, wide ? 29 : 19, inset, 0),
-                  child: content,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1340),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        inset,
+                        wide ? 29 : 19,
+                        inset,
+                        0,
+                      ),
+                      child: content,
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
-        );
-      },
-    ),
+        ),
+      );
+    },
   );
 }

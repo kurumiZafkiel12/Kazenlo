@@ -1,0 +1,109 @@
+name: Linux x64 build and package
+
+on:
+  push:
+    branches: [main, 'release/**']
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      AVENROUTE_VERSION: '0.1.4'
+      AVENROUTE_REVISION: b793a88e5b0d949f11c800ff3ce048667b045b0b
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build and smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-12-dev \
+            binutils desktop-file-utils xvfb xauth xdotool \
+            libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: '3.50.2'
+          architecture: x64
+
+      - name: Fetch pinned AvenRoute source
+        run: |
+          core="$RUNNER_TEMP/avenroute-src"
+          git init "$core"
+          git -C "$core" fetch --depth=1 https://github.com/kurumiZafkiel12/AvenRoute.git "$AVENROUTE_REVISION"
+          git -C "$core" checkout --detach FETCH_HEAD
+          test "$(git -C "$core" rev-parse HEAD)" = "$AVENROUTE_REVISION"
+
+      - name: Build AvenRoute and the native bridge
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --release --bin AvenRoute \
+            --manifest-path "$RUNNER_TEMP/avenroute-src/Cargo.toml"
+          cargo +stable test --locked --manifest-path native/Cargo.toml
+          cargo +stable build --locked --release --manifest-path native/Cargo.toml
+
+      - name: Build the Flutter release bundle
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze lib test
+          flutter test --no-pub
+          flutter build linux --release --no-pub
+
+      - name: Package Linux x64
+        run: |
+          bash scripts/package-linux.sh build/linux/x64/release/bundle \
+            "$RUNNER_TEMP/avenroute-src" native/target/release/libkazenlo_native.so \
+            "$RUNNER_TEMP/kazenlo-artifacts"
+
+      - name: Install and verify the amd64 Debian package
+        run: |
+          cd "$RUNNER_TEMP/kazenlo-artifacts"
+          sha256sum --check --strict SHA256SUMS.txt
+          deb=(./kazenlo_*_amd64.deb)
+          test "${#deb[@]}" = 1
+          test "$(dpkg-deb -f "${deb[0]}" Architecture)" = amd64
+          sudo apt-get install -y --no-install-recommends "${deb[0]}"
+          test "$(dpkg-query -W -f='${db:Status-Status}' kazenlo)" = installed
+          test "$(dpkg-query -W -f='${Version}' kazenlo)" = "$(dpkg-deb -f "${deb[0]}" Version)"
+          app_id=io.github.kurumizafkiel12.kazenlo
+          desktop="/usr/share/applications/$app_id.desktop"
+          desktop-file-validate "$desktop"
+          grep -Fx 'Exec=/usr/bin/kazenlo' "$desktop"
+          grep -Fx "Icon=$app_id" "$desktop"
+          cmp "$GITHUB_WORKSPACE/assets/app_icon.png" "/usr/share/icons/hicolor/256x256/apps/$app_id.png"
+
+      - name: Smoke-test the portable and installed bundles
+        run: |
+          xvfb-run --auto-servernum bash scripts/smoke-linux.sh \
+            "$RUNNER_TEMP/kazenlo-artifacts" "$RUNNER_TEMP/avenroute-src" "$AVENROUTE_VERSION" \
+            /usr/bin/kazenlo
+
+      - name: Verify Debian package removal
+        run: |
+          sudo apt-get remove -y kazenlo
+          app_id=io.github.kurumizafkiel12.kazenlo
+          test ! -L /usr/bin/kazenlo
+          test ! -e /usr/lib/kazenlo/kazenlo
+          test ! -e "/usr/share/applications/$app_id.desktop"
+          test ! -e "/usr/share/icons/hicolor/256x256/apps/$app_id.png"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: Kazenlo-linux-x64
+          path: |
+            ${{ runner.temp }}/kazenlo-artifacts/Kazenlo-*-linux-x64.tar.gz
+            ${{ runner.temp }}/kazenlo-artifacts/kazenlo_*_amd64.deb
+            ${{ runner.temp }}/kazenlo-artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0

@@ -17,8 +17,8 @@ void main() {
   final bundle = Platform.environment['KAZENLO_TEST_BUNDLE'];
   test(
     'real Windows core lifecycle, failures and transactional recovery',
-    skip: bundle == null
-        ? 'Set KAZENLO_TEST_BUNDLE to a built Release directory.'
+    skip: !Platform.isWindows || bundle == null
+        ? 'Set KAZENLO_TEST_BUNDLE to a Windows Release directory.'
         : false,
     () async {
       final temporary = await Directory.systemTemp.createTemp('kazenlo-test-');
@@ -157,10 +157,7 @@ void main() {
       );
       expect(model.applyFailure, isNull);
       expect(model.running, isTrue);
-      expect(
-        model.proxyGroups.any((g) => g.name == 'SubProxy'),
-        isTrue,
-      );
+      expect(model.proxyGroups.any((g) => g.name == 'SubProxy'), isTrue);
       expect(model.profiles.length, greaterThanOrEqualTo(1));
 
       // Verify TUN false-positive fix: without wintun.dll, tunEnabled must stay false

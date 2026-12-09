@@ -9,7 +9,7 @@ void main() {
   final bundle = Platform.environment['KAZENLO_TEST_BUNDLE'];
 
   testWidgets(
-    'no horizontal overflow at 1280x800@1.0x and 520x680@2.0x',
+    'overview and navigation fit wide, compact, and high-DPI layouts',
     skip: bundle == null,
     (tester) async {
       late Directory temporary;
@@ -39,18 +39,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      // Visit Config and Proxies pages at 1280x800
-      await tester.tap(find.text('配置'));
+      // The overview's configuration action should open the actual editor page.
+      expect(find.text('启动内核').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('管理配置'));
+      await tester.pumpAndSettle();
+      expect(find.text('校验并应用'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('代理').hitTestable());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.text('代理'));
+      expect(find.text('内核已停止').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('概览').hitTestable());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.text('概览'));
+      tester.view.physicalSize = const Size(680, 500);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      expect(find.text('启动内核').hitTestable(), findsOneWidget);
 
       // 520x680 @ 2.0x (narrow viewport)
       tester.view.physicalSize = const Size(520, 680);

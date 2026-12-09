@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -26,338 +27,375 @@ class Overview extends StatelessWidget {
   Widget build(BuildContext context) {
     final core = model.core;
     final colors = Desk.of(context);
-    final theme = Theme.of(context).textTheme;
+    final text = Theme.of(context).textTheme;
     final statusColor = switch (core.phase) {
       CorePhase.running => colors.good,
       CorePhase.starting || CorePhase.stopping => colors.warn,
       CorePhase.failed => colors.bad,
       CorePhase.stopped => colors.muted,
     };
-    final cause = model.applyFailure ?? core.error;
-    final action = core.hasProcess
-        ? '停止'
-        : core.phase == CorePhase.failed
-        ? '重试启动'
-        : '启动';
+    final moving =
+        core.phase == CorePhase.starting || core.phase == CorePhase.stopping;
+    final action = switch (core.phase) {
+      CorePhase.starting => '正在启动…',
+      CorePhase.stopping => '正在停止…',
+      _ when core.hasProcess => '停止内核',
+      CorePhase.failed => '重试启动',
+      _ => '启动内核',
+    };
+    final causes = {?core.error, ?model.applyFailure};
+    final endpoints = [
+      if (Platform.isLinux) ...[
+        if (model.manualHttpProxy case final address?)
+          _Endpoint('HTTP', address),
+        if (model.manualSocksProxy case final address?)
+          _Endpoint('SOCKS5', address),
+      ] else ...[
+        if (core.mixed != null) _Endpoint('Mixed (SOCKS5 + HTTP)', core.mixed),
+        if (core.socks != null) _Endpoint('SOCKS5', core.socks),
+        if (core.http != null) _Endpoint('HTTP CONNECT', core.http),
+      ],
+      if (core.apiUrl != null) _Endpoint('Clash Control API', core.apiUrl),
+    ];
 
-    return SingleChildScrollView(
+    return ListView(
+      key: const PageStorageKey('overview'),
       padding: const EdgeInsets.only(bottom: Desk.group),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const PageTitle('概览'),
-          const SizedBox(height: Desk.group),
-          Panel(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final status = Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('内核状态', style: theme.bodySmall),
-                      const SizedBox(height: 5),
-                      Semantics(
-                        liveRegion: true,
-                        child: Text.rich(
-                          TextSpan(
-                            children: [
-                              WidgetSpan(
-                                alignment: PlaceholderAlignment.middle,
-                                child: Icon(
-                                  core.phase == CorePhase.failed
-                                      ? Icons.error_outline
-                                      : Icons.circle,
-                                  size: core.phase == CorePhase.failed
-                                      ? 17
-                                      : 10,
-                                  color: statusColor,
-                                ),
-                              ),
-                              TextSpan(text: '  ${core.phase.label}'),
-                            ],
-                          ),
-                          style: theme.titleMedium?.copyWith(
-                            color: statusColor,
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-                  final profile = Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('当前配置', style: theme.bodySmall),
-                      const SizedBox(height: 5),
-                      Text(
-                        model.applied.name,
-                        style: theme.titleMedium,
-                        softWrap: true,
-                      ),
-                    ],
-                  );
-                  final button = FilledButton.icon(
-                    onPressed: model.busy ? null : model.toggleCore,
-                    icon: Icon(
-                      core.hasProcess
-                          ? Icons.stop_rounded
-                          : Icons.play_arrow_rounded,
-                      size: 20,
-                    ),
-                    label: Text(action),
-                  );
-                  final header = constraints.maxWidth >= 470
-                      ? Row(
-                          children: [
-                            SizedBox(width: 140, child: status),
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.only(right: 12),
-                                child: profile,
-                              ),
-                            ),
-                            button,
-                          ],
-                        )
-                      : Wrap(
-                          spacing: 20,
-                          runSpacing: 14,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [status, profile, button],
-                        );
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      header,
-                      const SizedBox(height: 16),
-                      const Divider(),
-                      const SizedBox(height: 14),
-                      Wrap(
-                        spacing: 16,
-                        runSpacing: 12,
-                        alignment: WrapAlignment.spaceBetween,
+      children: [
+        const PageTitle('概览'),
+        const SizedBox(height: 4),
+        Text('管理内核、当前配置与本地代理入口。', style: text.bodySmall),
+        const SizedBox(height: 20),
+        Panel(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final status = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('内核状态', style: text.bodySmall),
+                    const SizedBox(height: 4),
+                    Semantics(
+                      liveRegion: true,
+                      child: Wrap(
+                        spacing: 8,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: SegmentedButton<String>(
-                              segments: const [
-                                ButtonSegment(value: 'rule', label: Text('规则')),
-                                ButtonSegment(
-                                  value: 'global',
-                                  label: Text('全局'),
-                                ),
-                                ButtonSegment(
-                                  value: 'direct',
-                                  label: Text('直连'),
-                                ),
-                              ],
-                              selected: {model.routeMode},
-                              showSelectedIcon: false,
-                              onSelectionChanged: model.busy
-                                  ? null
-                                  : (values) => unawaited(
-                                      model.setRouteMode(values.single),
-                                    ),
+                          Icon(Icons.circle, size: 10, color: statusColor),
+                          Text(
+                            core.phase.label,
+                            style: text.headlineSmall?.copyWith(
+                              color: statusColor,
+                              fontWeight: FontWeight.w700,
                             ),
-                          ),
-                          Wrap(
-                            spacing: 16,
-                            runSpacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text('系统代理', style: theme.bodyMedium),
-                                  Switch(
-                                    value: model.systemProxy,
-                                    onChanged: model.busy
-                                        ? null
-                                        : (val) => unawaited(
-                                            model.setSystemProxy(val),
-                                          ),
-                                  ),
-                                ],
-                              ),
-                              Tooltip(
-                                message:
-                                    '实验功能：当前仅转发 IPv4 UDP 流量，需同目录放置 wintun.dll 并以管理员身份运行。',
-                                child: Wrap(
-                                  spacing: 8,
-                                  runSpacing: 4,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Text('TUN 网卡（实验）', style: theme.bodyMedium),
-                                    Switch(
-                                      value: model.tunEnabled,
-                                      onChanged: model.busy
-                                          ? null
-                                          : (val) => unawaited(
-                                              model.setTunMode(val),
-                                            ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
                           ),
                         ],
                       ),
-                      if (cause != null) ...[
-                        const SizedBox(height: 14),
-                        const Divider(),
-                        const SizedBox(height: 13),
-                        Semantics(
-                          liveRegion: true,
-                          child: SelectableText(
-                            cause,
-                            style: theme.bodyMedium?.copyWith(
-                              color: colors.bad,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
+                    ),
+                  ],
+                );
+                final button = FilledButton.icon(
+                  onPressed: model.busy || moving ? null : model.toggleCore,
+                  icon: Icon(
+                    core.hasProcess
+                        ? Icons.stop_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+                  label: Text(action),
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (constraints.maxWidth >= 350)
+                      Row(
+                        children: [
+                          Expanded(child: status),
+                          button,
+                        ],
+                      )
+                    else ...[
+                      status,
+                      const SizedBox(height: 12),
+                      button,
+                    ],
+                    const SizedBox(height: 16),
+                    const Divider(),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 12,
+                      runSpacing: 8,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            TextButton.icon(
-                              onPressed: () => visit(Destination.config),
-                              icon: const Icon(Icons.tune, size: 16),
-                              label: const Text('打开配置'),
-                            ),
-                            TextButton.icon(
-                              onPressed: () => visit(Destination.logs),
-                              icon: const Icon(Icons.subject, size: 16),
-                              label: const Text('查看日志'),
-                            ),
+                            Text('已应用配置', style: text.bodySmall),
+                            Text(model.applied.name, style: text.titleMedium),
+                            if (model.unapplied)
+                              Text(
+                                '有未应用的草稿',
+                                style: TextStyle(color: colors.warn),
+                              ),
                           ],
                         ),
+                        OutlinedButton.icon(
+                          onPressed: () => visit(Destination.config),
+                          icon: const Icon(Icons.layers_outlined, size: 18),
+                          label: const Text('管理配置'),
+                        ),
                       ],
-                    ],
-                  );
-                },
-              ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              _StatChip(
-                label: '累计上传',
-                value: _formatBytes(model.traffic.uploadTotal),
+        ),
+        if (causes.isNotEmpty) ...[
+          const SizedBox(height: Desk.gap),
+          Notice(
+            title: '内核或配置错误',
+            message: causes.join('\n\n'),
+            isError: true,
+            actions: [
+              TextButton(
+                onPressed: () => visit(Destination.config),
+                child: const Text('打开配置'),
               ),
-              _StatChip(
-                label: '累计下载',
-                value: _formatBytes(model.traffic.downloadTotal),
-              ),
-              _StatChip(
-                label: '活跃连接',
-                value: '${model.traffic.activeConnections}',
-              ),
-              _StatChip(
-                label: '已加载策略组',
-                value: '${model.proxyGroups.length}',
+              TextButton(
+                onPressed: () => visit(Destination.logs),
+                child: const Text('查看日志'),
               ),
             ],
           ),
-          const SizedBox(height: Desk.group),
-          Semantics(
-            header: true,
-            child: Text('监听入口', style: theme.titleMedium),
-          ),
-          const SizedBox(height: 11),
-          Panel(
-            child: Column(
+        ],
+        const SizedBox(height: Desk.gap),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth >= 640
+                ? 4
+                : constraints.maxWidth >= 250
+                ? 2
+                : 1;
+            final width =
+                (constraints.maxWidth - Desk.gap * (columns - 1)) / columns;
+            final metrics = [
+              (
+                '累计上传',
+                _formatBytes(model.traffic.uploadTotal),
+                Icons.arrow_upward,
+              ),
+              (
+                '累计下载',
+                _formatBytes(model.traffic.downloadTotal),
+                Icons.arrow_downward,
+              ),
+              ('活跃连接', '${model.traffic.activeConnections}', Icons.swap_horiz),
+              ('已加载策略组', '${model.proxyGroups.length}', Icons.hub_outlined),
+            ];
+            return Wrap(
+              spacing: Desk.gap,
+              runSpacing: Desk.gap,
               children: [
-                if (core.mixed != null || (core.socks == null && core.http == null)) ...[
-                  _Endpoint('Mixed (SOCKS5 + HTTP)', core.mixed),
-                  if (core.socks != null || core.http != null || core.apiUrl != null)
-                    const Divider(),
-                ],
-                if (core.socks != null) ...[
-                  _Endpoint('SOCKS5', core.socks),
-                  if (core.http != null || core.apiUrl != null) const Divider(),
-                ],
-                if (core.http != null) ...[
-                  _Endpoint('HTTP CONNECT', core.http),
-                  if (core.apiUrl != null) const Divider(),
-                ],
-                if (core.apiUrl != null)
-                  _Endpoint('Clash Control API', core.apiUrl),
+                for (final (label, value, icon) in metrics)
+                  SizedBox(
+                    width: width,
+                    child: Panel(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(icon, size: 17, color: colors.accent),
+                            const SizedBox(height: 6),
+                            Text(label, style: text.bodySmall),
+                            Text(model.running ? value : '—', style: Desk.mono),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: Desk.group),
+        _Section('路由与系统接入', child: _routing(context)),
+        const SizedBox(height: Desk.group),
+        _Section(
+          '监听入口',
+          child: endpoints.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    '暂无监听地址。内核启动后，可在此查看并复制地址。',
+                    style: text.bodySmall,
+                  ),
+                )
+              : Column(
+                  children: [
+                    for (var i = 0; i < endpoints.length; i++) ...[
+                      if (i > 0) const Divider(),
+                      endpoints[i],
+                    ],
+                  ],
+                ),
+        ),
+        const SizedBox(height: Desk.group),
+        _Section(
+          '内核更新',
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('AvenRoute v${model.version}', style: Desk.mono),
+                    if (model.supportsCoreUpdates || Platform.isAndroid)
+                      OutlinedButton.icon(
+                        onPressed: model.checking || model.busy
+                            ? null
+                            : model.checkUpdates,
+                        icon: const Icon(Icons.refresh, size: 17),
+                        label: const Text('检查更新'),
+                      ),
+                    if (model.supportsCoreUpdates && model.update != null)
+                      FilledButton(
+                        onPressed: model.busy || model.checking
+                            ? null
+                            : model.installUpdate,
+                        child: const Text('安装已下载版本'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(model.updateMessage, style: text.bodySmall),
+                ),
               ],
             ),
           ),
-          const SizedBox(height: Desk.group),
-          Semantics(
-            header: true,
-            child: Text('内核更新', style: theme.titleMedium),
+        ),
+      ],
+    );
+  }
+
+  Widget _routing(BuildContext context) {
+    final message = model.proxyMessage;
+    final canChangeMode =
+        !model.busy &&
+        (!Platform.isLinux || (model.running && model.core.apiUrl != null));
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'rule', label: Text('规则')),
+                ButtonSegment(value: 'global', label: Text('全局')),
+                ButtonSegment(value: 'direct', label: Text('直连')),
+              ],
+              selected: {model.routeMode},
+              showSelectedIcon: false,
+              onSelectionChanged: canChangeMode
+                  ? (values) => unawaited(model.setRouteMode(values.single))
+                  : null,
+            ),
           ),
-          const SizedBox(height: 11),
-          const Divider(),
-          const SizedBox(height: 13),
-          Wrap(
-            spacing: 18,
-            runSpacing: 10,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text('AvenRoute v${model.version}', style: Desk.mono),
-              OutlinedButton.icon(
-                onPressed: model.checking || model.busy
-                    ? null
-                    : model.checkUpdates,
-                icon: const Icon(Icons.refresh, size: 17),
-                label: const Text('检查更新'),
-              ),
-              if (model.update != null)
-                FilledButton(
-                  onPressed: model.busy || model.checking
-                      ? null
-                      : model.installUpdate,
-                  child: const Text('安装已下载版本'),
-                ),
-            ],
-          ),
+          if (message != null && message.startsWith('切换模式失败')) ...[
+            const SizedBox(height: 8),
+            Notice(title: '路由模式', message: message, isError: true),
+          ],
           const SizedBox(height: 8),
-          Semantics(
-            liveRegion: true,
-            child: Text(model.updateMessage, style: theme.bodySmall),
-          ),
+          if (model.supportsSystemProxy)
+            Wrap(
+              spacing: 16,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _OptionSwitch(
+                  label: Platform.isAndroid ? 'VPN 代理' : '系统代理',
+                  value: model.systemProxy,
+                  onChanged: model.busy ? null : model.setSystemProxy,
+                ),
+                if (model.supportsTun)
+                  Tooltip(
+                    message: '仅转发 IPv4 UDP 流量，需放置 wintun.dll 并以管理员身份运行。',
+                    child: _OptionSwitch(
+                      label: 'TUN 网卡（实验）',
+                      value: model.tunEnabled,
+                      onChanged: model.busy ? null : model.setTunMode,
+                    ),
+                  ),
+              ],
+            )
+          else if (Platform.isLinux) ...[
+            if (!model.running || model.core.apiUrl == null)
+              Text(
+                '切换路由模式需要正在运行且启用了控制 API 的 YAML 配置。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            const SizedBox(height: 4),
+            Text(
+              'Linux 不会自动修改系统代理。内核启动后，请将下方的监听地址填入应用或桌面的代理设置。',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
-class _StatChip extends StatelessWidget {
-  const _StatChip({required this.label, required this.value});
-  final String label;
-  final String value;
+class _Section extends StatelessWidget {
+  const _Section(this.title, {required this.child});
+  final String title;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context).textTheme;
-    return Panel(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: SizedBox(
-          width: 130,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: theme.bodySmall),
-              const SizedBox(height: 4),
-              Text(value, style: Desk.mono.copyWith(fontSize: 16)),
-            ],
-          ),
-        ),
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Semantics(
+        header: true,
+        child: Text(title, style: Theme.of(context).textTheme.titleMedium),
       ),
-    );
-  }
+      const SizedBox(height: 9),
+      Panel(child: child),
+    ],
+  );
+}
+
+class _OptionSwitch extends StatelessWidget {
+  const _OptionSwitch({
+    required this.label,
+    required this.value,
+    this.onChanged,
+  });
+  final String label;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(label),
+        Switch(value: value, onChanged: onChanged),
+      ],
+    ),
+  );
 }
 
 class _Endpoint extends StatefulWidget {
