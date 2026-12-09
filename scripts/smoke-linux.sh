@@ -85,15 +85,22 @@ smoke_gui() {
   export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
   "$executable" > "$work/gui-$label.log" 2>&1 &
   app_pid=$!
-  if ! timeout 30s xdotool search --sync --onlyvisible --all --pid "$app_pid" --name '^Kazenlo$' >/dev/null \
-    || ! kill -0 "$app_pid" 2>/dev/null \
-    || ! has_session_lock; then
-    printf 'Kazenlo did not initialize and render (%s)\n' "$label" >&2
-    cat "$work/gui-$label.log" >&2
-    exit 1
-  fi
-  printf 'PASS: Kazenlo GUI initialized and rendered (%s)\n' "$label"
-  stop_app
+  # The first Flutter frame (a loading screen) can precede AppModel.open.
+  # Wait for both the mapped window and the app-owned session file.
+  local deadline=$((SECONDS + 30))
+  while (( SECONDS < deadline )) && kill -0 "$app_pid" 2>/dev/null; do
+    if has_session_lock && xdotool search --onlyvisible --name '^Kazenlo$' >/dev/null 2>&1; then
+      printf 'PASS: Kazenlo GUI initialized and rendered (%s)\n' "$label"
+      stop_app
+      return 0
+    fi
+    sleep 0.25
+  done
+  printf 'Kazenlo did not initialize and render (%s, pid %s)\n' "$label" "$app_pid" >&2
+  if has_session_lock; then echo 'Session file open' >&2; else echo 'Session file not open' >&2; fi
+  xdotool search --onlyvisible --name 'Kazenlo' >&2 || true
+  cat "$work/gui-$label.log" >&2
+  return 1
 }
 
 smoke_gui "$bundle/kazenlo" portable
