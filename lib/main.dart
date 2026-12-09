@@ -34,6 +34,11 @@ Future<void> main() async {
       );
     }
     runApp(Kazenlo(model));
+    if (Platform.isLinux && Platform.environment['KAZENLO_CI_SMOKE'] == '1') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        stderr.writeln('Kazenlo desktop ready');
+      });
+    }
     model.startUpdates();
   } catch (error, stack) {
     if (Platform.isLinux) {

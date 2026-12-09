@@ -346,9 +346,13 @@ class AppModel extends ChangeNotifier {
   Future<void> _shutdownInternal() async {
     _updateTimer?.cancel();
     _pollTimer?.cancel();
-    final pending = _activeOperation;
-    if (pending != null) await pending.future;
-    await core.stop();
+    try {
+      final pending = _activeOperation;
+      if (pending != null) await pending.future;
+      await core.stop();
+    } finally {
+      if (Platform.isLinux) await _instance.close();
+    }
   }
 
   @override
@@ -366,9 +370,7 @@ class AppModel extends ChangeNotifier {
       }
     }
     if (Platform.isLinux) {
-      unawaited(
-        shutdown().catchError((Object _) {}).whenComplete(_instance.close),
-      );
+      unawaited(shutdown().catchError((Object _) {}));
     } else {
       unawaited(_instance.close());
     }

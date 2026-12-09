@@ -23,6 +23,19 @@ void main() {
         model.dispose();
         await data.delete(recursive: true);
       });
+      Future<int> probeLock() async {
+        final result = await Process.run('python3', [
+          '-c',
+          'import fcntl, sys\n'
+              'with open(sys.argv[1], "r+") as f:\n'
+              '    try: fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+              '    except BlockingIOError: sys.exit(3)\n',
+          p.join(data.path, 'session.lock'),
+        ]);
+        return result.exitCode;
+      }
+
+      expect(await probeLock(), 3, reason: 'Open profile must be locked');
       expect(model.version, '0.1.4');
       expect(model.supportsSystemProxy, isFalse);
       expect(model.supportsTun, isFalse);
@@ -103,6 +116,7 @@ rules: ['MATCH,Test']
       expect(model.running, isTrue, reason: model.applyFailure);
       await model.shutdown();
       expect(model.core.hasProcess, isFalse);
+      expect(await probeLock(), 0, reason: 'Shutdown must release the lock');
     },
   );
 }

@@ -65,31 +65,21 @@ fi
 timeout 90s python3 "$core/tests/smoke.py" "$bundle/avenroute"
 (cd -- "$repo" && KAZENLO_TEST_BUNDLE="$bundle" flutter test --no-pub test/linux_runtime_test.dart)
 
-has_session_lock() {
-  local fd
-  for fd in /proc/"$app_pid"/fd/*; do
-    if [[ "$fd" -ef "$KAZENLO_DATA_DIR/session.lock" ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-# The runner maps its window only after the first frame. An open session.lock
-# confirms the GUI opened its isolated profile after loading FFI.
+# An error screen also maps a window. Require the success path to finish a
+# frame after AppModel.load and confirm that the GTK window is visible.
 smoke_gui() {
   local executable=$1 label=$2
   export KAZENLO_DATA_DIR="$work/profile-$label"
   export XDG_CONFIG_HOME="$work/config-$label" XDG_DATA_HOME="$work/data-$label" \
     XDG_CACHE_HOME="$work/cache-$label"
-  export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
+  export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 KAZENLO_CI_SMOKE=1
   "$executable" > "$work/gui-$label.log" 2>&1 &
   app_pid=$!
-  # The first Flutter frame (a loading screen) can precede AppModel.open.
-  # Wait for both the mapped window and the app-owned session file.
   local deadline=$((SECONDS + 30))
   while (( SECONDS < deadline )) && kill -0 "$app_pid" 2>/dev/null; do
-    if has_session_lock && xdotool search --onlyvisible --name '^Kazenlo$' >/dev/null 2>&1; then
+    if grep -Fxq 'Kazenlo desktop ready' "$work/gui-$label.log" \
+      && [[ -f "$KAZENLO_DATA_DIR/session.lock" ]] \
+      && xdotool search --onlyvisible --name '^Kazenlo$' >/dev/null 2>&1; then
       printf 'PASS: Kazenlo GUI initialized and rendered (%s)\n' "$label"
       stop_app
       return 0
@@ -97,15 +87,10 @@ smoke_gui() {
     sleep 0.25
   done
   printf 'Kazenlo did not initialize and render (%s, pid %s)\n' "$label" "$app_pid" >&2
-  if has_session_lock; then echo 'Session file open' >&2; else echo 'Session file not open' >&2; fi
   ls -ld -- "$KAZENLO_DATA_DIR" "$KAZENLO_DATA_DIR/session.lock" >&2 || true
-  ls -l -- /proc/"$app_pid"/fd >&2 || true
   xdotool search --onlyvisible --name 'Kazenlo' >&2 || true
   cat "$work/gui-$label.log" >&2
-  stop_app
-  timeout -k 2s 6s strace -f -qq -e trace=%file -s 256 -o "$work/trace-$label.log" \
-    "$executable" >&2 || true
-  grep -E 'session\.lock|kazenlo_native|profile-' "$work/trace-$label.log" >&2 || true
+
   return 1
 }
 
