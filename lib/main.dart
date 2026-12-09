@@ -35,7 +35,10 @@ Future<void> main() async {
     }
     runApp(Kazenlo(model));
     model.startUpdates();
-  } catch (error) {
+  } catch (error, stack) {
+    if (Platform.isLinux) {
+      stderr.writeln('Kazenlo initialization failed: $error\n$stack');
+    }
     runApp(
       MaterialApp(
         debugShowCheckedModeBanner: false,
