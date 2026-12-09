@@ -98,8 +98,14 @@ smoke_gui() {
   done
   printf 'Kazenlo did not initialize and render (%s, pid %s)\n' "$label" "$app_pid" >&2
   if has_session_lock; then echo 'Session file open' >&2; else echo 'Session file not open' >&2; fi
+  ls -ld -- "$KAZENLO_DATA_DIR" "$KAZENLO_DATA_DIR/session.lock" >&2 || true
+  ls -l -- /proc/"$app_pid"/fd >&2 || true
   xdotool search --onlyvisible --name 'Kazenlo' >&2 || true
   cat "$work/gui-$label.log" >&2
+  stop_app
+  timeout -k 2s 6s strace -f -qq -e trace=%file -s 256 -o "$work/trace-$label.log" \
+    "$executable" >&2 || true
+  grep -E 'session\.lock|kazenlo_native|profile-' "$work/trace-$label.log" >&2 || true
   return 1
 }
 
