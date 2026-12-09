@@ -336,8 +336,7 @@ class AppModel extends ChangeNotifier {
       native.systemProxyStatus('127.0.0.1:1');
       _linuxProxyAvailable = true;
     } catch (error) {
-      _linuxProxyAvailabilityError =
-          '当前无法使用 GNOME/Zorin 系统代理：${_message(error)}';
+      _linuxProxyAvailabilityError = '当前无法使用桌面系统代理：${_message(error)}';
     }
   }
 
@@ -779,7 +778,10 @@ class AppModel extends ChangeNotifier {
 
   Future<void> setTunMode(bool enable) => _operation(() async {
     if (Platform.isLinux) {
-      throw const FormatException('Linux 版本不启用 TUN；请使用本地 HTTP 或 SOCKS5 代理。');
+      throw const FormatException(
+        'Linux TUN 启动失败：随包内核没有 Linux TUN 后端，本版本也未安装提权 helper。'
+        '即使系统有 pkexec，也无法启动。请使用系统代理或本地 HTTP/SOCKS5 代理。',
+      );
     }
     if (!draft.isYaml) {
       throw const FormatException(

@@ -150,7 +150,7 @@ def main():
             env = dict(os.environ, HOME=name, XDG_CONFIG_HOME=str(private / 'config'),
                        XDG_RUNTIME_DIR=str(private / 'runtime'), XDG_DATA_HOME=str(private / 'data'),
                        XDG_CACHE_HOME=str(private / 'cache'), DCONF_PROFILE=str(profile),
-                       GSETTINGS_BACKEND='dconf', XDG_CURRENT_DESKTOP='zorin:GNOME')
+                       GSETTINGS_BACKEND='dconf', XDG_CURRENT_DESKTOP='XFCE')
             for key in ('DBUS_SESSION_BUS_ADDRESS', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE',
                         'GSETTINGS_SCHEMA_DIR', 'DCONF_PROFILE_DIR'):
                 env.pop(key, None)

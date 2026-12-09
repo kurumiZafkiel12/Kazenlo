@@ -66,14 +66,23 @@ static LEASE: Mutex<Option<Lease>> = Mutex::new(None);
 fn ensure_desktop() -> Result<(), String> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     if desktop.split(':').any(|name| {
-        ["GNOME", "GNOME-Classic", "Zorin", "Zorin OS"]
-            .iter()
-            .any(|supported| name.eq_ignore_ascii_case(supported))
+        [
+            "GNOME",
+            "GNOME-Classic",
+            "Zorin",
+            "Zorin OS",
+            "Zorin Lite",
+            "Zorin OS Lite",
+            "zorin-os-lite",
+            "XFCE",
+        ]
+        .iter()
+        .any(|supported| name.eq_ignore_ascii_case(supported))
     }) {
         Ok(())
     } else {
         Err(format!(
-            "当前 Linux 桌面不支持系统代理（{desktop}）。此功能需要 GNOME/Zorin。"
+            "当前 Linux 桌面不支持系统代理（{desktop}）。支持 GNOME、Zorin 和 XFCE。"
         ))
     }
 }

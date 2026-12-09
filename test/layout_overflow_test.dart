@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart' show Switch;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazenlo/app_model.dart';
 import 'package:kazenlo/main.dart';
@@ -39,10 +40,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       if (Platform.isLinux) {
+        expect(find.text('系统代理'), findsOneWidget);
+        expect(find.text('TUN 网卡（实验）'), findsOneWidget);
         expect(find.text('桌面代理状态').hitTestable(), findsOneWidget);
         if (!model.supportsSystemProxy) {
           expect(find.textContaining('当前桌面无法使用自动设置'), findsOneWidget);
         }
+        final tunSwitch = find.descendant(
+          of: find.byKey(const ValueKey('tun-switch')),
+          matching: find.byType(Switch),
+        );
+        await tester.ensureVisible(tunSwitch);
+        await tester.tap(tunSwitch);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Linux TUN 启动失败'), findsWidgets);
+        expect(tester.widget<Switch>(tunSwitch).value, isFalse);
+        await tester.ensureVisible(find.text('管理配置'));
+        await tester.pumpAndSettle();
       }
 
       // The overview's configuration action should open the actual editor page.

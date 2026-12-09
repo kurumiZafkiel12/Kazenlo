@@ -101,6 +101,8 @@ jobs:
           export DCONF_PROFILE="$isolation/dconf-profile" GSETTINGS_BACKEND=dconf
           export XDG_CURRENT_DESKTOP=zorin:GNOME KAZENLO_TEST_GNOME_PROXY=1 KAZENLO_TEST_BUNDLE="$bundle"
           timeout 120s dbus-run-session -- flutter test --no-pub test/linux_system_proxy_test.dart
+          export XDG_CURRENT_DESKTOP=XFCE
+          timeout 120s dbus-run-session -- flutter test --no-pub test/linux_system_proxy_test.dart test/layout_overflow_test.dart
 
       - name: Verify Debian package removal
         run: |

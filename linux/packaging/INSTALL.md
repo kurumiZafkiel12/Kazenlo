@@ -23,4 +23,4 @@ ARM64 and older glibc distributions are not part of this release workflow.
 
 ## Desktop proxy
 
-GNOME system proxy support requires `gsettings` and a working user dconf / D-Bus session. On Ubuntu and Zorin the relevant packages are `libglib2.0-bin`, `gsettings-desktop-schemas`, and `dconf-gsettings-backend`. Start Kazenlo from the normal desktop session, not with `sudo`. Other desktops and applications that ignore GNOME settings can still use the HTTP or SOCKS5 address manually. This does not install a TUN device or route all applications' traffic.
+GNOME and XFCE (including Zorin Lite) system proxy support requires `gsettings` and a working user dconf / D-Bus session. On Ubuntu and Zorin the relevant packages are `libglib2.0-bin`, `gsettings-desktop-schemas`, and `dconf-gsettings-backend`. Start Kazenlo from the normal desktop session, not with `sudo`. Other desktops and applications that ignore GNOME settings can still use the HTTP or SOCKS5 address manually. Some applications ignore these settings. The Linux TUN switch reports why it is unavailable: the bundled core has no Linux TUN backend and the package does not install a privileged helper.
