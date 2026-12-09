@@ -7,6 +7,9 @@ mod linux;
 mod nodes;
 #[cfg(windows)]
 mod sysproxy;
+#[cfg(target_os = "linux")]
+#[path = "sysproxy_linux.rs"]
+mod sysproxy;
 #[cfg(windows)]
 mod update;
 
@@ -241,11 +244,11 @@ unsafe extern "C" fn kazenlo_fetch_sub(input: *const c_char) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_sysproxy(input: *const c_char) -> *mut c_char {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         unsafe { json_call(input, sysproxy::apply) }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         unsafe {
             json_call(input, |_| Err("当前平台不支持修改系统代理。".into()))
@@ -255,11 +258,11 @@ unsafe extern "C" fn kazenlo_sysproxy(input: *const c_char) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kazenlo_sysproxy_recover(input: *const c_char) -> *mut c_char {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         unsafe { json_call(input, sysproxy::recover) }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         unsafe { json_call(input, |_| Ok(json!({"recovered": false}))) }
     }

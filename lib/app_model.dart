@@ -61,6 +61,23 @@ class AppModel extends ChangeNotifier {
   var checking = false;
   var systemProxy = false;
   var wantSystemProxy = false;
+  var _linuxProxyAvailable = false;
+  var _linuxProxyRestorePending = false;
+  bool? _linuxSystemProxyReadback;
+  String? _linuxProxyAvailabilityError;
+  String? _linuxProxyStatusError;
+  String? _linuxProxyOperationNotice;
+  bool? get linuxSystemProxyReadback => _linuxSystemProxyReadback;
+  String? get systemProxyNotice {
+    final message = [
+      _linuxProxyAvailabilityError,
+      _linuxProxyOperationNotice,
+      _linuxProxyStatusError,
+    ].nonNulls.join('\n');
+    return message.isEmpty ? null : message;
+  }
+
+  bool get systemProxyRestorePending => _linuxProxyRestorePending;
   var _restartingCore = false;
   var routeMode = 'rule';
   var updateMessage = '启动后检查 GitHub 官方发布。';
@@ -92,7 +109,8 @@ class AppModel extends ChangeNotifier {
   bool get dirty => draft != saved;
   bool get unapplied => draft != applied;
   bool get running => core.phase == CorePhase.running;
-  bool get supportsSystemProxy => Platform.isWindows || Platform.isAndroid;
+  bool get supportsSystemProxy =>
+      Platform.isWindows || Platform.isAndroid || _linuxProxyAvailable;
   bool get supportsTun => Platform.isWindows;
   bool get supportsCoreUpdates => Platform.isWindows;
   String? get manualHttpProxy => running ? core.systemProxyAddress : null;
@@ -102,7 +120,10 @@ class AppModel extends ChangeNotifier {
   bool get tunEnabled => running && core.tunDevice != null;
   Profile get example => exampleYaml;
   File get _settings => File(p.join(data.path, 'settings.json'));
-  String get _sysProxyBackupPath => p.join(data.path, 'sysproxy-backup.json');
+  String get _sysProxyBackupPath => p.join(
+    Platform.isLinux ? data.absolute.path : data.path,
+    'sysproxy-backup.json',
+  );
 
   List<ProxyNodeInfo> get proxyGroups {
     final ordered = <ProxyNodeInfo>[];
@@ -281,6 +302,10 @@ class AppModel extends ChangeNotifier {
       model.profiles = [migrated];
       model.activeProfileId = migrated.id;
     }
+    if (Platform.isLinux) {
+      model._initializeLinuxSystemProxy();
+      return model;
+    }
     if (!Platform.isWindows) return model;
     try {
       final rec = native.recoverSystemProxy(model._sysProxyBackupPath);
@@ -293,6 +318,118 @@ class AppModel extends ChangeNotifier {
     return model;
   }
 
+  void _initializeLinuxSystemProxy() {
+    try {
+      final result = native.recoverSystemProxy(_sysProxyBackupPath);
+      if (result['skipped_external'] == true) {
+        _reportLinuxProxyOperation('检测到外部代理设置变更，未覆盖当前桌面设置。');
+      } else if (result['recovered'] == true) {
+        _log(LogSource.system, '已从上次会话恢复原有桌面代理设置。');
+      }
+    } catch (error) {
+      _linuxProxyRestorePending = File(_sysProxyBackupPath).existsSync();
+      _reportLinuxProxyOperation('启动时无法恢复桌面代理设置：${_message(error)}');
+    }
+    try {
+      // Probe the same backend used for readback without changing settings.
+      // With no running listener, the returned match is not a runtime status.
+      native.systemProxyStatus('127.0.0.1:1');
+      _linuxProxyAvailable = true;
+    } catch (error) {
+      _linuxProxyAvailabilityError =
+          '当前无法使用 GNOME/Zorin 系统代理：${_message(error)}';
+    }
+  }
+
+  String? get _linuxSystemProxyEndpoint {
+    if (!running) return null;
+    // GNOME configures HTTP, HTTPS and SOCKS to one endpoint. An HTTP-only
+    // listener cannot also serve applications that choose the SOCKS setting.
+    final endpoint = CoreProcess.localAddress(core.mixed);
+    if (endpoint == null || !endpoint.startsWith('127.0.0.1:')) return null;
+    final port = _parsePort(endpoint);
+    return port != null && port > 0 && port <= 65535 ? endpoint : null;
+  }
+
+  void _refreshLinuxSystemProxyStatus() {
+    if (!Platform.isLinux || !_linuxProxyAvailable) return;
+    final endpoint = _linuxSystemProxyEndpoint;
+    bool? active;
+    String? error;
+    if (running && endpoint == null) {
+      error = '当前配置没有可用于桌面代理的 IPv4 回环 Mixed 监听地址。';
+    } else if (endpoint != null) {
+      try {
+        active = native.systemProxyStatus(endpoint);
+        if (!active && wantSystemProxy) {
+          error = '桌面代理设置已更改，不再匹配 Kazenlo 的监听地址。';
+        }
+      } catch (failure) {
+        error = '无法读取桌面代理设置：${_message(failure)}';
+      }
+    }
+    final changed =
+        _linuxSystemProxyReadback != active || _linuxProxyStatusError != error;
+    _linuxSystemProxyReadback = active;
+    _linuxProxyStatusError = error;
+    systemProxy = active == true;
+    if (changed) notifyListeners();
+  }
+
+  void _reportLinuxProxyOperation(String message) {
+    _linuxProxyOperationNotice = message;
+    _log(LogSource.system, message);
+  }
+
+  void _enableLinuxSystemProxy() {
+    final endpoint = _linuxSystemProxyEndpoint;
+    if (endpoint == null) {
+      throw const FormatException('需要正在运行的 IPv4 回环 Mixed 监听端口。请检查配置，或使用手动代理。');
+    }
+    // A native write may have saved a backup before failing. Track cleanup
+    // separately from whether the desktop currently points at the listener.
+    _linuxProxyRestorePending = true;
+    try {
+      native.setSystemProxy(
+        enable: true,
+        server: endpoint,
+        statePath: _sysProxyBackupPath,
+      );
+    } catch (_) {
+      _linuxProxyRestorePending = File(_sysProxyBackupPath).existsSync();
+      _refreshLinuxSystemProxyStatus();
+      rethrow;
+    }
+    wantSystemProxy = true;
+    _refreshLinuxSystemProxyStatus();
+    if (!systemProxy) {
+      throw const FormatException('未能确认桌面代理指向 Kazenlo；请检查桌面设置，或关闭开关以尝试恢复。');
+    }
+    _log(LogSource.system, '已确认桌面代理指向 $endpoint。');
+  }
+
+  bool _restoreLinuxSystemProxy() {
+    wantSystemProxy = false;
+    if (!_linuxProxyRestorePending) return true;
+    try {
+      final result = native.setSystemProxy(
+        enable: false,
+        statePath: _sysProxyBackupPath,
+      );
+      _linuxProxyRestorePending = false;
+      _linuxProxyOperationNotice = null;
+      if (result['skipped_external'] == true) {
+        _reportLinuxProxyOperation('检测到外部代理设置变更，未覆盖当前桌面设置。');
+      } else if (result['restored'] == true) {
+        _log(LogSource.system, '已恢复原有桌面代理设置。');
+      }
+      return true;
+    } catch (error) {
+      _reportLinuxProxyOperation('无法恢复桌面代理设置：${_message(error)}');
+      return false;
+    }
+  }
+
   void _onCoreChanged() {
     if (!running) {
       _runtimeGeneration++;
@@ -303,7 +440,16 @@ class AppModel extends ChangeNotifier {
         downloadTotal: 0,
         activeConnections: 0,
       );
-      if (systemProxy && !_restartingCore) {
+      if (Platform.isLinux) {
+        _linuxSystemProxyReadback = null;
+        systemProxy = false;
+        _linuxProxyStatusError = null;
+        if (_linuxProxyRestorePending &&
+            (core.phase == CorePhase.failed ||
+                (core.phase == CorePhase.stopping && _shutdown == null))) {
+          _restoreLinuxSystemProxy();
+        }
+      } else if (systemProxy && !_restartingCore) {
         if (Platform.isAndroid) {
           unawaited(AndroidBridge.stopVpn());
         } else {
@@ -340,7 +486,7 @@ class AppModel extends ChangeNotifier {
     if (!_disposed) super.notifyListeners();
   }
 
-  /// Stop the owned child before an orderly Linux window exit.
+  /// Restore the desktop proxy and stop the owned child before window exit.
   Future<void> shutdown() => _shutdown ??= _shutdownInternal();
 
   Future<void> _shutdownInternal() async {
@@ -349,7 +495,11 @@ class AppModel extends ChangeNotifier {
     try {
       final pending = _activeOperation;
       if (pending != null) await pending.future;
+      final restoreError = Platform.isLinux && !_restoreLinuxSystemProxy()
+          ? _linuxProxyOperationNotice
+          : null;
       await core.stop();
+      if (restoreError != null) throw StateError(restoreError);
     } finally {
       if (Platform.isLinux) await _instance.close();
     }
@@ -360,7 +510,7 @@ class AppModel extends ChangeNotifier {
     _disposed = true;
     _updateTimer?.cancel();
     _pollTimer?.cancel();
-    if (systemProxy) {
+    if (!Platform.isLinux && systemProxy) {
       if (Platform.isAndroid) {
         unawaited(AndroidBridge.stopVpn());
       } else {
@@ -490,7 +640,9 @@ class AppModel extends ChangeNotifier {
     applyFailure = null;
     if (core.hasProcess) {
       wantSystemProxy = false;
-      if (systemProxy) {
+      if (Platform.isLinux) {
+        if (!_restoreLinuxSystemProxy()) return;
+      } else if (systemProxy) {
         if (Platform.isAndroid) {
           try {
             await AndroidBridge.stopVpn();
@@ -518,6 +670,22 @@ class AppModel extends ChangeNotifier {
   });
 
   Future<void> setSystemProxy(bool enable) => _operation(() async {
+    if (Platform.isLinux) {
+      if (!enable) {
+        _restoreLinuxSystemProxy();
+        _refreshLinuxSystemProxyStatus();
+      } else if (supportsSystemProxy && !_linuxProxyRestorePending) {
+        _linuxProxyOperationNotice = null;
+        try {
+          if (!running) await _launch(applied, version);
+          _enableLinuxSystemProxy();
+          await refreshRuntimeState(restoreSelections: true);
+        } catch (error) {
+          _reportLinuxProxyOperation('无法开启系统代理：${_message(error)}');
+        }
+      }
+      return;
+    }
     if (!supportsSystemProxy) {
       wantSystemProxy = systemProxy = false;
       throw const FormatException(
@@ -1036,6 +1204,7 @@ class AppModel extends ChangeNotifier {
   });
 
   Future<void> refreshRuntimeState({bool restoreSelections = false}) async {
+    _refreshLinuxSystemProxyStatus();
     final api = _api;
     if (api == null || !running) return;
     final generation = _runtimeGeneration;
@@ -1078,6 +1247,7 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> _pollRuntime() async {
+    if (!busy) _refreshLinuxSystemProxyStatus();
     final api = _api;
     if (api == null || !running) return;
     final generation = _runtimeGeneration;
@@ -1216,7 +1386,17 @@ class AppModel extends ChangeNotifier {
     final previous = applied;
     final previouslyRunning = running;
     final wasRunning = previouslyRunning || autoStart;
-    final keepSysProxy = wantSystemProxy;
+    var keepSysProxy = wantSystemProxy;
+    if (Platform.isLinux && _linuxProxyRestorePending) {
+      _refreshLinuxSystemProxyStatus();
+      keepSysProxy = keepSysProxy && systemProxy;
+      // Do not stop a working core if its desktop proxy could be left stale.
+      if (!_restoreLinuxSystemProxy()) {
+        configurationMessage = applyFailure = '未应用配置。请先恢复桌面代理设置。';
+        return;
+      }
+      if (_linuxProxyOperationNotice != null) keepSysProxy = false;
+    }
     _restartingCore = true;
     try {
       if (core.hasProcess) await core.stop();
@@ -1232,7 +1412,10 @@ class AppModel extends ChangeNotifier {
       applied = candidate;
       applyFailure = null;
       configurationMessage = '已应用配置。';
-      if (keepSysProxy && running && core.systemProxyAddress != null) {
+      if (!Platform.isLinux &&
+          keepSysProxy &&
+          running &&
+          core.systemProxyAddress != null) {
         if (Platform.isAndroid) {
           final port = _parsePort(core.systemProxyAddress);
           if (port != null && port > 0) {
@@ -1258,6 +1441,14 @@ class AppModel extends ChangeNotifier {
       proxyMessage = applyFailure;
     } finally {
       _restartingCore = false;
+    }
+    if (Platform.isLinux && keepSysProxy && running) {
+      // A proxy failure must not roll back an already-applied profile.
+      try {
+        _enableLinuxSystemProxy();
+      } catch (error) {
+        _reportLinuxProxyOperation('内核重启后无法开启系统代理：${_message(error)}');
+      }
     }
   }
 

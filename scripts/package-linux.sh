@@ -74,7 +74,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Kazenlo contributors
 Depends: libc6 (>= 2.35), libgcc-s1, libstdc++6 (>= 12), libgtk-3-0 | libgtk-3-0t64, libegl1, libgl1
-Recommends: libgl1-mesa-dri
+Recommends: libgl1-mesa-dri, libglib2.0-bin, gsettings-desktop-schemas, dconf-gsettings-backend
 Homepage: https://github.com/kurumiZafkiel12/Kazenlo
 Description: Desktop controller for the AvenRoute proxy core
  Includes the Kazenlo GTK interface, AvenRoute and the native bridge.

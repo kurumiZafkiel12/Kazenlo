@@ -38,6 +38,12 @@ void main() {
       await tester.pumpWidget(Kazenlo(model));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      if (Platform.isLinux) {
+        expect(find.text('桌面代理状态').hitTestable(), findsOneWidget);
+        if (!model.supportsSystemProxy) {
+          expect(find.textContaining('当前桌面无法使用自动设置'), findsOneWidget);
+        }
+      }
 
       // The overview's configuration action should open the actual editor page.
       expect(find.text('启动内核').hitTestable(), findsOneWidget);

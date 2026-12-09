@@ -171,6 +171,10 @@ class Overview extends StatelessWidget {
             ],
           ),
         ],
+        if (Platform.isLinux) ...[
+          const SizedBox(height: Desk.gap),
+          _linuxProxyStatus(),
+        ],
         const SizedBox(height: Desk.gap),
         LayoutBuilder(
           builder: (context, constraints) {
@@ -287,6 +291,42 @@ class Overview extends StatelessWidget {
     );
   }
 
+  Widget _linuxProxyStatus() {
+    final active = model.linuxSystemProxyReadback;
+    final title = switch (active) {
+      true => '桌面代理已指向 Kazenlo',
+      false => '桌面代理未指向 Kazenlo',
+      null when model.running => '未能确认桌面代理指向 Kazenlo',
+      _ => '桌面代理状态',
+    };
+    final notice = model.systemProxyNotice;
+    return Semantics(
+      liveRegion: true,
+      child: Notice(
+        title: title,
+        message: [
+          ?notice,
+          if (model.running && active != true)
+            '内核运行不代表流量经过 Kazenlo。请开启系统代理，或在应用中手动填入下方的监听地址。'
+          else if (!model.running)
+            '启动内核后，可使用 GNOME/Zorin 系统代理或手动设置应用代理。',
+          if (!model.supportsSystemProxy)
+            '当前桌面无法使用自动设置；仍可手动使用本地 HTTP 或 SOCKS5 代理。',
+          '桌面代理仅影响遵循该设置的应用，不会接管所有流量。',
+        ].join('\n'),
+        isError: notice != null || (model.running && active != true),
+        actions: [
+          if (model.systemProxyRestorePending &&
+              (!model.wantSystemProxy || active != true))
+            TextButton(
+              onPressed: model.busy ? null : () => model.setSystemProxy(false),
+              child: const Text('重试恢复桌面代理'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _routing(BuildContext context) {
     final message = model.proxyMessage;
     final canChangeMode =
@@ -323,9 +363,20 @@ class Overview extends StatelessWidget {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 _OptionSwitch(
-                  label: Platform.isAndroid ? 'VPN 代理' : '系统代理',
-                  value: model.systemProxy,
-                  onChanged: model.busy ? null : model.setSystemProxy,
+                  label: Platform.isAndroid
+                      ? 'VPN 代理'
+                      : Platform.isLinux
+                      ? '由 Kazenlo 管理系统代理'
+                      : '系统代理',
+                  value:
+                      model.systemProxy &&
+                      (!Platform.isLinux || model.wantSystemProxy),
+                  onChanged:
+                      model.busy ||
+                          (model.systemProxyRestorePending &&
+                              (!model.wantSystemProxy || !model.systemProxy))
+                      ? null
+                      : model.setSystemProxy,
                 ),
                 if (model.supportsTun)
                   Tooltip(
@@ -337,19 +388,12 @@ class Overview extends StatelessWidget {
                     ),
                   ),
               ],
-            )
-          else if (Platform.isLinux) ...[
-            if (!model.running || model.core.apiUrl == null)
-              Text(
-                '切换路由模式需要正在运行且启用了控制 API 的 YAML 配置。',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            const SizedBox(height: 4),
+            ),
+          if (Platform.isLinux && (!model.running || model.core.apiUrl == null))
             Text(
-              'Linux 不会自动修改系统代理。内核启动后，请将下方的监听地址填入应用或桌面的代理设置。',
+              '切换路由模式需要正在运行且启用了控制 API 的 YAML 配置。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          ],
         ],
       ),
     );
