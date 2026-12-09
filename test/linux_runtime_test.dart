@@ -41,7 +41,7 @@ void main() {
       expect(model.supportsCoreUpdates, isFalse);
       if (!model.supportsSystemProxy) {
         await model.setSystemProxy(true);
-        expect(model.systemProxyNotice, contains('GNOME/Zorin'));
+        expect(model.systemProxyNotice, contains('当前无法使用桌面系统代理'));
         expect(model.wantSystemProxy, isFalse);
         expect(model.core.phase, CorePhase.stopped);
       }
