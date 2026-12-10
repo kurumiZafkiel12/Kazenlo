@@ -81,7 +81,11 @@ void main() {
       tester.view.physicalSize = const Size(680, 500);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('启动内核').hitTestable(), findsOneWidget);
+      // The overview keeps its scroll position across navigation and resize.
+      final startCore = find.text('启动内核');
+      await tester.ensureVisible(startCore);
+      await tester.pumpAndSettle();
+      expect(startCore.hitTestable(), findsOneWidget);
 
       // 520x680 @ 2.0x (narrow viewport)
       tester.view.physicalSize = const Size(520, 680);
