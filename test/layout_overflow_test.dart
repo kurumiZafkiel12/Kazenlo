@@ -55,13 +55,16 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('Linux TUN 启动失败'), findsWidgets);
         expect(tester.widget<Switch>(tunSwitch).value, isFalse);
-        await tester.ensureVisible(find.text('管理配置'));
+        await tester.ensureVisible(find.text('启动内核'));
         await tester.pumpAndSettle();
       }
 
       // The overview's configuration action should open the actual editor page.
       expect(find.text('启动内核').hitTestable(), findsOneWidget);
-      await tester.tap(find.text('管理配置'));
+      final manageConfig = find.text('管理配置');
+      await tester.ensureVisible(manageConfig);
+      await tester.pumpAndSettle();
+      await tester.tap(manageConfig);
       await tester.pumpAndSettle();
       expect(find.text('校验并应用'), findsOneWidget);
       expect(tester.takeException(), isNull);
