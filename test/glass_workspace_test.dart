@@ -46,7 +46,14 @@ void main() {
     expect(VisualPreference.auto.useGlass(constrained: false), isTrue);
     expect(VisualPreference.full.useGlass(constrained: true), isTrue);
     expect(VisualPreference.simple.useGlass(constrained: false), isFalse);
-    expect(const WorkspaceVisuals(glass: true, compact: true).blur, isFalse);
+    expect(
+      const WorkspaceVisuals(
+        glass: true,
+        compact: true,
+        child: SizedBox.shrink(),
+      ).blur,
+      isFalse,
+    );
   });
 
   testWidgets('only full-size command chrome incurs backdrop blur', (

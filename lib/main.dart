@@ -137,8 +137,9 @@ class _Capture {
     if (!Platform.isLinux || env['KAZENLO_CI_CAPTURE'] != '1') return null;
     final page = Destination.values.byName(env['KAZENLO_CAPTURE_PAGE'] ?? '');
     final theme = ThemeMode.values.byName(env['KAZENLO_CAPTURE_THEME'] ?? '');
-    if (theme == ThemeMode.system)
+    if (theme == ThemeMode.system) {
       throw ArgumentError('Capture needs light or dark');
+    }
     return _Capture(page, theme);
   }
 }
@@ -241,8 +242,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   void _onTimings(List<FrameTiming> timings) {
-    if (_preference != VisualPreference.auto || !_canBlur || _constrained)
+    if (_preference != VisualPreference.auto || !_canBlur || _constrained) {
       return;
+    }
     for (final timing in timings) {
       if (_budget.record(
         timestampUs: timing.timestampInMicroseconds(FramePhase.vsyncStart),
