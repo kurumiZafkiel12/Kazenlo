@@ -92,7 +92,7 @@ void main() {
       expect(tester.takeException(), isNull);
       // The overview keeps its scroll position across navigation and resize.
       final startCore = find.text('启动内核');
-      await tester.ensureVisible(startCore);
+      await Scrollable.ensureVisible(tester.element(startCore), alignment: 0.5);
       await tester.pumpAndSettle();
       expect(startCore.hitTestable(), findsOneWidget);
 
