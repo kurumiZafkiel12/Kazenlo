@@ -25,7 +25,7 @@ Future<void> main() async {
               FlutterErrorDetails(
                 exception: error,
                 stack: stack,
-                context: ErrorDescription('while stopping the Kazenlo core'),
+                context: ErrorDescription('while shutting down Kazenlo'),
               ),
             );
           }

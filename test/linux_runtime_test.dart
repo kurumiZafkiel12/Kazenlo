@@ -37,12 +37,14 @@ void main() {
 
       expect(await probeLock(), 3, reason: 'Open profile must be locked');
       expect(model.version, '0.1.4');
-      expect(model.supportsSystemProxy, isFalse);
       expect(model.supportsTun, isFalse);
       expect(model.supportsCoreUpdates, isFalse);
-      await model.setSystemProxy(true);
-      expect(model.wantSystemProxy, isFalse);
-      expect(model.core.phase, CorePhase.stopped);
+      if (!model.supportsSystemProxy) {
+        await model.setSystemProxy(true);
+        expect(model.systemProxyNotice, contains('当前无法使用桌面系统代理'));
+        expect(model.wantSystemProxy, isFalse);
+        expect(model.core.phase, CorePhase.stopped);
+      }
 
       const source = '''
 ---

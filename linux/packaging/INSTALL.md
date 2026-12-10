@@ -20,3 +20,7 @@ Run `sha256sum --check --ignore-missing SHA256SUMS.txt` in the download director
 
 Both packages ship AvenRoute v0.1.4 and launch without root. RPM, AppImage,
 ARM64 and older glibc distributions are not part of this release workflow.
+
+## Desktop proxy
+
+GNOME and XFCE (including Zorin Lite) system proxy support requires `gsettings` and a working user dconf / D-Bus session. On Ubuntu and Zorin the relevant packages are `libglib2.0-bin`, `gsettings-desktop-schemas`, and `dconf-gsettings-backend`. Start Kazenlo from the normal desktop session, not with `sudo`. Other desktops and applications that ignore GNOME settings can still use the HTTP or SOCKS5 address manually. Some applications ignore these settings. The Linux TUN switch reports why it is unavailable: the bundled core has no Linux TUN backend and the package does not install a privileged helper.

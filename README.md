@@ -10,7 +10,7 @@ The Linux bundle targets AvenRoute **v0.1.4**. Extract the entire archive and ru
 2. Select the profile and start the core from **概览**.
 3. Select an available group or node on the proxy page. For applications that do not use desktop proxy settings, enter the HTTP or SOCKS5 address shown in **概览**.
 
-The Linux client does not modify desktop proxy settings or enable TUN. Use the displayed HTTP or SOCKS5 address in your applications. GitHub Actions builds the portable `.tar.gz` and installable `.deb` on Ubuntu 22.04 LTS (x86-64, glibc 2.35). See [installation and compatibility](linux/packaging/INSTALL.md).
+On GNOME (including Zorin's GNOME desktop), enable **系统代理** in **概览** to set the current user's desktop proxy. Starting the core alone does not change application traffic. Use the displayed HTTP or SOCKS5 address for applications that ignore desktop settings or on unsupported desktops. Linux TUN is not enabled. GitHub Actions builds the portable `.tar.gz` and installable `.deb` on Ubuntu 22.04 LTS (x86-64, glibc 2.35). See [installation and compatibility](linux/packaging/INSTALL.md).
 
 ## Earlier Windows changes (v0.0.2)
 

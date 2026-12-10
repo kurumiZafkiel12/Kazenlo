@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show Switch;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazenlo/app_model.dart';
 import 'package:kazenlo/main.dart';
@@ -38,10 +39,32 @@ void main() {
       await tester.pumpWidget(Kazenlo(model));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      if (Platform.isLinux) {
+        expect(find.text('系统代理'), findsOneWidget);
+        expect(find.text('TUN 网卡（实验）'), findsOneWidget);
+        expect(find.text('桌面代理状态').hitTestable(), findsOneWidget);
+        if (!model.supportsSystemProxy) {
+          expect(find.textContaining('当前桌面无法使用自动设置'), findsOneWidget);
+        }
+        final tunSwitch = find.descendant(
+          of: find.byKey(const ValueKey('tun-switch')),
+          matching: find.byType(Switch),
+        );
+        await tester.ensureVisible(tunSwitch);
+        await tester.tap(tunSwitch);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Linux TUN 启动失败'), findsWidgets);
+        expect(tester.widget<Switch>(tunSwitch).value, isFalse);
+        await tester.ensureVisible(find.text('启动内核'));
+        await tester.pumpAndSettle();
+      }
 
       // The overview's configuration action should open the actual editor page.
       expect(find.text('启动内核').hitTestable(), findsOneWidget);
-      await tester.tap(find.text('管理配置'));
+      final manageConfig = find.text('管理配置');
+      await tester.ensureVisible(manageConfig);
+      await tester.pumpAndSettle();
+      await tester.tap(manageConfig);
       await tester.pumpAndSettle();
       expect(find.text('校验并应用'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -58,7 +81,11 @@ void main() {
       tester.view.physicalSize = const Size(680, 500);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('启动内核').hitTestable(), findsOneWidget);
+      // The overview keeps its scroll position across navigation and resize.
+      final startCore = find.text('启动内核');
+      await tester.ensureVisible(startCore);
+      await tester.pumpAndSettle();
+      expect(startCore.hitTestable(), findsOneWidget);
 
       // 520x680 @ 2.0x (narrow viewport)
       tester.view.physicalSize = const Size(520, 680);
