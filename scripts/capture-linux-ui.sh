@@ -68,10 +68,18 @@ for theme in dark light; do
     fi
 
     image="$work/staging/kazenlo-$label.png"
-    timeout 15s import -window "$window" "PNG:$image"
-    # Reject blank or incorrectly scaled captures. The GTK runner defaults to
-    # 1280x720; allow a small difference if native window chrome changes.
-    read -r width height colors < <(identify -format '%w %h %k\n' "$image")
+    # The Dart readiness marker can precede presentation to X11. Capture the
+    # visible screen region, including the Flutter GL child surface, and wait
+    # for real pixels rather than treating a mapped window as a rendered frame.
+    deadline=$((SECONDS + 12))
+    width=0 height=0 colors=0
+    while (( SECONDS < deadline )) && kill -0 "$app_pid" 2>/dev/null; do
+      if timeout 4s import -screen -window "$window" "PNG:$image"; then
+        read -r width height colors < <(identify -format '%w %h %k\n' "$image")
+        if (( width >= 1200 && height >= 650 && colors >= 64 )); then break; fi
+      fi
+      sleep 0.25
+    done
     if (( width < 1200 || height < 650 || colors < 64 )); then
       printf 'Unexpected capture for %s: %sx%s, %s colors\n' "$label" "$width" "$height" "$colors" >&2
       exit 1
