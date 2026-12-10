@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, FramePhase;
+
+import 'package:flutter/scheduler.dart' show FrameTiming, SchedulerBinding;
+import 'package:path/path.dart' as p;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +13,7 @@ import 'logs_page.dart';
 import 'overview.dart';
 import 'proxies_page.dart';
 import 'theme.dart';
+import 'visuals.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -33,13 +37,33 @@ Future<void> main() async {
         },
       );
     }
-    runApp(Kazenlo(model));
+    final capture = _Capture.fromEnvironment();
+    final preferenceFile = File(p.join(model.data.path, 'visual-effects'));
+    final preference = await _readPreference(preferenceFile);
+    runApp(
+      Kazenlo(
+        model,
+        lowCapacity: capture == null && await detectLowCapacity(),
+        preference: capture == null ? preference : VisualPreference.full,
+        onPreferenceChanged: capture == null
+            ? (value) => _savePreference(model, preferenceFile, value)
+            : null,
+        initialPage: capture?.page ?? Destination.overview,
+        themeOverride: capture?.theme,
+      ),
+    );
+    if (capture != null) {
+      await WidgetsBinding.instance.endOfFrame;
+      stderr.writeln(
+        'Kazenlo capture ready: ${capture.theme.name}/${capture.page.name}',
+      );
+    }
     if (Platform.isLinux && Platform.environment['KAZENLO_CI_SMOKE'] == '1') {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         stderr.writeln('Kazenlo desktop ready');
       });
     }
-    model.startUpdates();
+    if (capture == null) model.startUpdates();
   } catch (error, stack) {
     if (Platform.isLinux) {
       stderr.writeln('Kazenlo initialization failed: $error\n$stack');
@@ -69,9 +93,72 @@ Future<void> main() async {
   }
 }
 
+Future<VisualPreference> _readPreference(File file) async {
+  try {
+    final value = (await file.readAsString()).trim();
+    return VisualPreference.values.byName(value);
+  } on FileSystemException {
+    return VisualPreference.auto;
+  } on ArgumentError {
+    return VisualPreference.auto;
+  }
+}
+
+void _savePreference(AppModel model, File file, VisualPreference value) {
+  // User-triggered, tiny write; separate from AppModel settings and operations.
+  final temporary = File('${file.path}.$pid.tmp');
+  try {
+    if (Platform.isLinux) {
+      model.native.writePrivateFile(temporary.path, value.name);
+    } else {
+      temporary.writeAsStringSync(value.name, flush: true);
+    }
+    temporary.renameSync(file.path);
+  } on Exception catch (error) {
+    debugPrint('Could not save visual preference: $error');
+  } finally {
+    try {
+      if (temporary.existsSync()) temporary.deleteSync();
+    } on FileSystemException {
+      // A stale temporary preference does not affect the saved value.
+    }
+  }
+}
+
+// CI launches the installed binary with a fresh profile. Only the initial
+// route and appearance are overridden; all four pages use the normal model.
+class _Capture {
+  const _Capture(this.page, this.theme);
+  final Destination page;
+  final ThemeMode theme;
+
+  static _Capture? fromEnvironment() {
+    final env = Platform.environment;
+    if (!Platform.isLinux || env['KAZENLO_CI_CAPTURE'] != '1') return null;
+    final page = Destination.values.byName(env['KAZENLO_CAPTURE_PAGE'] ?? '');
+    final theme = ThemeMode.values.byName(env['KAZENLO_CAPTURE_THEME'] ?? '');
+    if (theme == ThemeMode.system)
+      throw ArgumentError('Capture needs light or dark');
+    return _Capture(page, theme);
+  }
+}
+
 class Kazenlo extends StatelessWidget {
-  const Kazenlo(this.model, {super.key});
+  const Kazenlo(
+    this.model, {
+    super.key,
+    this.lowCapacity = false,
+    this.preference = VisualPreference.auto,
+    this.onPreferenceChanged,
+    this.initialPage = Destination.overview,
+    this.themeOverride,
+  });
   final AppModel model;
+  final bool lowCapacity;
+  final VisualPreference preference;
+  final ValueChanged<VisualPreference>? onPreferenceChanged;
+  final Destination initialPage;
+  final ThemeMode? themeOverride;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -81,9 +168,15 @@ class Kazenlo extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: Desk.theme(Brightness.light),
       darkTheme: Desk.theme(Brightness.dark),
-      themeMode: model.theme,
+      themeMode: themeOverride ?? model.theme,
       themeAnimationDuration: Duration.zero,
-      home: Shell(model),
+      home: Shell(
+        model,
+        lowCapacity: lowCapacity,
+        preference: preference,
+        onPreferenceChanged: onPreferenceChanged,
+        initialPage: initialPage,
+      ),
     ),
   );
 }
@@ -100,275 +193,296 @@ enum Destination {
 }
 
 class Shell extends StatefulWidget {
-  const Shell(this.model, {super.key});
+  const Shell(
+    this.model, {
+    required this.lowCapacity,
+    required this.preference,
+    required this.onPreferenceChanged,
+    required this.initialPage,
+    super.key,
+  });
   final AppModel model;
+  final bool lowCapacity;
+  final VisualPreference preference;
+  final ValueChanged<VisualPreference>? onPreferenceChanged;
+  final Destination initialPage;
 
   @override
   State<Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<Shell> {
-  Destination destination = Destination.overview;
-  final _contentKey = GlobalKey();
+class _ShellState extends State<Shell> with WidgetsBindingObserver {
+  late Destination destination = widget.initialPage;
+  late VisualPreference _preference = widget.preference;
+  final _budget = FrameBudget();
+  bool _underPressure = false;
+  bool _canBlur = false;
+  int _budgetUs = 16667;
 
-  void visit(Destination value) => setState(() => destination = value);
+  bool get _constrained => widget.lowCapacity || _underPressure;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    SchedulerBinding.instance.addTimingsCallback(_onTimings);
+  }
+
+  @override
+  void dispose() {
+    SchedulerBinding.instance.removeTimingsCallback(_onTimings);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    if (!_underPressure) setState(() => _underPressure = true);
+  }
+
+  void _onTimings(List<FrameTiming> timings) {
+    if (_preference != VisualPreference.auto || !_canBlur || _constrained)
+      return;
+    for (final timing in timings) {
+      if (_budget.record(
+        timestampUs: timing.timestampInMicroseconds(FramePhase.vsyncStart),
+        workUs: timing.totalSpan.inMicroseconds,
+        budgetUs: _budgetUs,
+      )) {
+        setState(() => _underPressure = true);
+        break;
+      }
+    }
+  }
+
+  void _chooseEffects(VisualPreference value) {
+    if (value == _preference) return;
+    setState(() {
+      _preference = value;
+      _budget.reset();
+    });
+    widget.onPreferenceChanged?.call(value);
+  }
+
+  void visit(Destination value) {
+    if (value == destination) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => destination = value);
+  }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final mobile = Platform.isAndroid
-          ? constraints.maxWidth < 600
-          : constraints.maxWidth < 500;
-      final wide = constraints.maxWidth >= 840;
-      final minimal = constraints.maxWidth < 530;
-      final colors = Desk.of(context);
-      final inset = wide
-          ? 36.0
-          : minimal
-          ? 14.0
-          : 22.0;
-      final pages = IndexedStack(
-        index: destination.index,
-        children: [
-          for (final page in Destination.values)
-            ExcludeFocus(
-              excluding: page != destination,
-              child: ExcludeSemantics(
-                excluding: page != destination,
-                child: switch (page) {
-                  Destination.overview => Overview(widget.model, visit),
-                  Destination.proxies => ProxiesPage(widget.model, visit),
-                  Destination.config => ConfigPage(widget.model, visit),
-                  Destination.logs => LogsPage(
-                    widget.model,
-                    active: destination == page,
-                  ),
-                },
-              ),
-            ),
-        ],
-      );
-
-      // Keep active editors and search fields mounted across layout changes.
-      final content = SizedBox.expand(key: _contentKey, child: pages);
-
-      final themeButton = PopupMenuButton<ThemeMode>(
-        tooltip: (wide && !mobile) ? '' : '外观主题',
-        enabled: !widget.model.busy,
-        initialValue: widget.model.theme,
-        onSelected: (value) => unawaited(widget.model.setTheme(value)),
-        itemBuilder: (context) => const [
-          PopupMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
-          PopupMenuItem(value: ThemeMode.light, child: Text('浅色')),
-          PopupMenuItem(value: ThemeMode.dark, child: Text('深色')),
-        ],
-        icon: (wide && !mobile)
-            ? null
-            : const Icon(Icons.contrast_outlined, size: 20),
-        child: (wide && !mobile)
-            ? const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 11),
-                child: Row(
-                  children: [
-                    Icon(Icons.contrast_outlined, size: 18),
-                    SizedBox(width: 10),
-                    Flexible(child: Text('外观主题')),
-                  ],
-                ),
-              )
-            : null,
-      );
-
-      if (mobile) {
-        return Scaffold(
-          appBar: AppBar(
-            backgroundColor: colors.rail,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            titleSpacing: 16,
-            title: Row(
+      final compact = constraints.maxWidth < 720 || constraints.maxHeight < 540;
+      final effects = _preference.useGlass(constrained: _constrained);
+      final reduced = MediaQuery.disableAnimationsOf(context);
+      final refreshRate = View.of(context).display.refreshRate;
+      _budgetUs = (1000000 / (refreshRate > 0 ? refreshRate : 60)).round();
+      final nextCanBlur = effects && !compact && !reduced;
+      if (!nextCanBlur && _canBlur) _budget.reset();
+      _canBlur = nextCanBlur;
+      final inset = constraints.maxWidth < 500 ? 10.0 : (compact ? 14.0 : 24.0);
+      return WorkspaceVisuals(
+        glass: effects && !reduced,
+        compact: compact,
+        child: Scaffold(
+          body: SafeArea(
+            child: Stack(
+              fit: StackFit.expand,
               children: [
-                Image.asset(
-                  'assets/app_icon.png',
-                  width: 24,
-                  height: 24,
-                  filterQuality: FilterQuality.high,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'Kazenlo',
-                  style: TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
-                    color: colors.ink,
-                    letterSpacing: -.35,
+                const WorkspaceBackdrop(),
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: Desk.commandMaxWidth,
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        inset,
+                        compact ? 8 : 16,
+                        inset,
+                        0,
+                      ),
+                      child: FocusTraversalGroup(
+                        child: Column(
+                          children: [
+                            _commandStrip(
+                              context,
+                              constraints.maxWidth,
+                              compact,
+                            ),
+                            SizedBox(height: compact ? 10 : 24),
+                            Expanded(
+                              child: IndexedStack(
+                                index: destination.index,
+                                sizing: StackFit.expand,
+                                children: [
+                                  for (final page in Destination.values)
+                                    ExcludeFocus(
+                                      excluding: page != destination,
+                                      child: ExcludeSemantics(
+                                        excluding: page != destination,
+                                        child: switch (page) {
+                                          Destination.overview => Overview(
+                                            widget.model,
+                                            visit,
+                                          ),
+                                          Destination.proxies => ProxiesPage(
+                                            widget.model,
+                                            visit,
+                                          ),
+                                          Destination.config => ConfigPage(
+                                            widget.model,
+                                            visit,
+                                          ),
+                                          Destination.logs => LogsPage(
+                                            widget.model,
+                                            active: destination == page,
+                                          ),
+                                        },
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
-            actions: [themeButton, const SizedBox(width: 4)],
-            bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(1),
-              child: Container(height: 1, color: colors.line),
-            ),
-          ),
-          body: SafeArea(
-            top: false,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(inset, 14, inset, 0),
-              child: content,
-            ),
-          ),
-          bottomNavigationBar: NavigationBar(
-            backgroundColor: colors.rail,
-            indicatorColor: colors.selection,
-            selectedIndex: destination.index,
-            onDestinationSelected: (i) => visit(Destination.values[i]),
-            destinations: [
-              for (final page in Destination.values)
-                NavigationDestination(icon: Icon(page.icon), label: page.label),
-            ],
-          ),
-        );
-      }
-
-      return Scaffold(
-        body: FocusTraversalGroup(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                width: wide ? 216 : 60,
-                decoration: BoxDecoration(
-                  color: colors.rail,
-                  border: Border(right: BorderSide(color: colors.line)),
-                ),
-                padding: EdgeInsets.fromLTRB(
-                  wide ? 16 : 8,
-                  20,
-                  wide ? 16 : 8,
-                  12,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: EdgeInsets.only(left: wide ? 6 : 0, bottom: 27),
-                      child: Row(
-                        mainAxisAlignment: wide
-                            ? MainAxisAlignment.start
-                            : MainAxisAlignment.center,
-                        children: [
-                          Image.asset(
-                            'assets/app_icon.png',
-                            width: 28,
-                            height: 28,
-                            filterQuality: FilterQuality.high,
-                          ),
-                          if (wide) ...[
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Text(
-                                'Kazenlo',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 21,
-                                  fontWeight: FontWeight.w700,
-                                  color: colors.ink,
-                                  letterSpacing: -.45,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    if (wide)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 0, 9),
-                        child: Text(
-                          '工作区',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final page in Destination.values)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 5),
-                                child: Semantics(
-                                  selected: destination == page,
-                                  child: Tooltip(
-                                    message: wide ? '' : page.label,
-                                    child: TextButton(
-                                      onPressed: () => visit(page),
-                                      style: TextButton.styleFrom(
-                                        padding: EdgeInsets.symmetric(
-                                          horizontal: wide ? 12 : 0,
-                                        ),
-                                        foregroundColor: destination == page
-                                            ? colors.accent
-                                            : colors.ink,
-                                        backgroundColor: destination == page
-                                            ? colors.selection
-                                            : null,
-                                        alignment: wide
-                                            ? Alignment.centerLeft
-                                            : Alignment.center,
-                                      ),
-                                      child: wide
-                                          ? Row(
-                                              children: [
-                                                Icon(page.icon, size: 19),
-                                                const SizedBox(width: 11),
-                                                Flexible(
-                                                  child: Text(page.label),
-                                                ),
-                                              ],
-                                            )
-                                          : Icon(
-                                              page.icon,
-                                              size: 20,
-                                              semanticLabel: page.label,
-                                            ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const Divider(),
-                    const SizedBox(height: 7),
-                    themeButton,
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1340),
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        inset,
-                        wide ? 29 : 19,
-                        inset,
-                        0,
-                      ),
-                      child: content,
-                    ),
-                  ),
-                ),
-              ),
-            ],
           ),
         ),
       );
     },
   );
+
+  Widget _commandStrip(BuildContext context, double width, bool compact) {
+    final colors = Desk.of(context);
+    final showBrand = width >= 820;
+    final showIcons = width >= 580;
+    return CommandGlass(
+      child: SizedBox(
+        height: compact ? 48 : Desk.commandHeight,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: width >= 500 ? 8 : 2),
+          child: Row(
+            children: [
+              if (showBrand)
+                Expanded(
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 8),
+                      Image.asset('assets/app_icon.png', width: 26, height: 26),
+                      const SizedBox(width: 9),
+                      Flexible(
+                        child: Text(
+                          'Kazenlo',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.ink,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (!showBrand) const Spacer(),
+              Flexible(
+                flex: showBrand ? 3 : 20,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final page in Destination.values)
+                        Semantics(
+                          selected: destination == page,
+                          child: TextButton(
+                            key: ValueKey('workspace-${page.name}'),
+                            onPressed: () => visit(page),
+                            style: TextButton.styleFrom(
+                              minimumSize: Size(width >= 500 ? 60 : 38, 40),
+                              padding: EdgeInsets.symmetric(
+                                horizontal: width >= 500 ? 12 : 5,
+                              ),
+                              backgroundColor: destination == page
+                                  ? colors.selection
+                                  : null,
+                              foregroundColor: destination == page
+                                  ? colors.accent
+                                  : colors.ink,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (showIcons) ...[
+                                  Icon(page.icon, size: 17),
+                                  const SizedBox(width: 7),
+                                ],
+                                Text(page.label),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              Expanded(
+                flex: showBrand ? 1 : 0,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    PopupMenuButton<ThemeMode>(
+                      tooltip: '外观主题',
+                      icon: const Icon(Icons.contrast_outlined, size: 19),
+                      padding: EdgeInsets.zero,
+                      enabled: !widget.model.busy,
+                      initialValue: widget.model.theme,
+                      onSelected: (value) =>
+                          unawaited(widget.model.setTheme(value)),
+                      itemBuilder: (context) => const [
+                        PopupMenuItem(
+                          value: ThemeMode.system,
+                          child: Text('跟随系统'),
+                        ),
+                        PopupMenuItem(
+                          value: ThemeMode.light,
+                          child: Text('浅色'),
+                        ),
+                        PopupMenuItem(value: ThemeMode.dark, child: Text('深色')),
+                      ],
+                    ),
+                    PopupMenuButton<VisualPreference>(
+                      tooltip:
+                          '视觉效果 · ${_preference == VisualPreference.auto && _constrained ? '自动简化' : _preference.label}',
+                      icon: Icon(
+                        _preference.useGlass(constrained: _constrained)
+                            ? Icons.blur_on
+                            : Icons.blur_off,
+                        size: 19,
+                      ),
+                      padding: EdgeInsets.zero,
+                      initialValue: _preference,
+                      onSelected: _chooseEffects,
+                      itemBuilder: (context) => [
+                        for (final value in VisualPreference.values)
+                          PopupMenuItem(value: value, child: Text(value.label)),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

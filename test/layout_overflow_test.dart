@@ -31,7 +31,7 @@ void main() {
         });
       });
 
-      // 1280x800 @ 1.0x (wide rail)
+      // 1280x800 @ 1.0x (wide command strip)
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -51,10 +51,14 @@ void main() {
           matching: find.byType(Switch),
         );
         await tester.ensureVisible(tunSwitch);
-        await tester.tap(tunSwitch);
-        await tester.pumpAndSettle();
-        expect(find.textContaining('Linux TUN 启动失败'), findsWidgets);
-        expect(tester.widget<Switch>(tunSwitch).value, isFalse);
+        expect(tunSwitch.hitTestable(), findsOneWidget);
+        // Do not request real system authorization in a layout test.
+        if (!model.supportsTun) {
+          await tester.tap(tunSwitch);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Linux TUN 启动失败'), findsWidgets);
+          expect(tester.widget<Switch>(tunSwitch).value, isFalse);
+        }
         await tester.ensureVisible(find.text('启动内核'));
         await tester.pumpAndSettle();
       }
@@ -69,12 +73,17 @@ void main() {
       expect(find.text('校验并应用'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.text('代理').hitTestable());
+      await tester.tap(find.byKey(const ValueKey('workspace-proxies')));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-
       expect(find.text('内核已停止').hitTestable(), findsOneWidget);
-      await tester.tap(find.text('概览').hitTestable());
+
+      await tester.tap(find.byKey(const ValueKey('workspace-logs')));
+      await tester.pumpAndSettle();
+      expect(find.text('暂停跟随').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const ValueKey('workspace-overview')));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 

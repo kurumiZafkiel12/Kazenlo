@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
+
+import 'visuals.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -28,7 +31,15 @@ class Desk {
       good,
       warn,
       bad;
-  static const radius = 10.0;
+  static const radius = 14.0;
+  static const blurSigma = 10.0;
+  static const commandMaxWidth = 1280.0;
+  static const commandHeight = 56.0;
+  static const kicker = TextStyle(
+    fontSize: 11,
+    letterSpacing: 2,
+    fontWeight: FontWeight.w700,
+  );
   static const gap = 12.0;
   static const group = 28.0;
   static const mono = TextStyle(
@@ -39,28 +50,28 @@ class Desk {
   );
 
   static const dark = Desk(
-    Color(0xff111722),
-    Color(0xff151e2c),
-    Color(0xff1a2535),
-    Color(0xffedf0f6),
-    Color(0xffacb5c6),
-    Color(0xff333b49),
-    Color(0xff86a7ff),
-    Color(0xff293957),
+    Color(0xff0c151c),
+    Color(0xff14242c),
+    Color(0xff162730),
+    Color(0xffe7f3f5),
+    Color(0xffaec1c9),
+    Color(0xff39515a),
+    Color(0xff87e2d6),
+    Color(0xff234844),
     Color(0xff71d5a8),
     Color(0xffefc176),
     Color(0xffff9a9f),
   );
 
   static const light = Desk(
-    Color(0xfff4f6fb),
-    Color(0xffedf1f8),
+    Color(0xffeaf2f3),
+    Color(0xffe3efef),
     Color(0xffffffff),
-    Color(0xff1b2434),
-    Color(0xff526077),
-    Color(0xffcbd3e0),
-    Color(0xff224fbb),
-    Color(0xffdce6fc),
+    Color(0xff172c34),
+    Color(0xff486069),
+    Color(0xffb7cdd0),
+    Color(0xff075c57),
+    Color(0xffcae9e4),
     Color(0xff176743),
     Color(0xff795000),
     Color(0xffa32f39),
@@ -73,10 +84,15 @@ class Desk {
     final colors = brightness == Brightness.dark ? dark : light;
     final scheme =
         ColorScheme.fromSeed(
-          seedColor: const Color(0xff305ed1),
+          seedColor: const Color(0xff187c71),
           brightness: brightness,
         ).copyWith(
           primary: colors.accent,
+          onPrimary: brightness == Brightness.dark
+              ? colors.canvas
+              : Colors.white,
+          secondaryContainer: colors.selection,
+          onSecondaryContainer: colors.accent,
           surface: colors.panel,
           onSurface: colors.ink,
           onSurfaceVariant: colors.muted,
@@ -128,7 +144,7 @@ class Desk {
           backgroundColor: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.disabled)
                 ? colors.line
-                : const Color(0xff2856ca),
+                : const Color(0xff11655e),
           ),
           foregroundColor: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.disabled)
@@ -219,21 +235,115 @@ class _InstantTransitions extends PageTransitionsBuilder {
 }
 
 class Panel extends StatelessWidget {
-  const Panel({required this.child, super.key});
+  const Panel({required this.child, this.command = false, super.key});
   final Widget child;
+  final bool command;
 
   @override
   Widget build(BuildContext context) {
     final colors = Desk.of(context);
+    final visuals = WorkspaceVisuals.of(context);
+    final glass = (visuals?.glass ?? false) && !(visuals?.compact ?? false);
+    final base = command ? colors.rail : colors.panel;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return DecoratedBox(
       decoration: BoxDecoration(
+        color: glass ? null : base,
+        gradient: glass
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color.alphaBlend(
+                    colors.ink.withValues(alpha: .05),
+                    base,
+                  ).withValues(alpha: dark ? .86 : .74),
+                  base.withValues(alpha: dark ? .68 : .55),
+                ],
+              )
+            : null,
         border: Border.all(color: colors.line),
-        color: colors.panel,
         borderRadius: BorderRadius.circular(Desk.radius),
       ),
       child: child,
     );
   }
+}
+
+/// The sole backdrop filter. Its clip and the fixed strip dimensions bound
+/// the filtered area; content panels only use a translucent fill.
+class CommandGlass extends StatelessWidget {
+  const CommandGlass({required this.child, super.key});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final blur = WorkspaceVisuals.of(context)?.blur ?? false;
+    final surface = Panel(command: true, child: child);
+    if (!blur) return surface;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(Desk.radius),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(
+          sigmaX: Desk.blurSigma,
+          sigmaY: Desk.blurSigma,
+        ),
+        child: surface,
+      ),
+    );
+  }
+}
+
+class WorkspaceBackdrop extends StatelessWidget {
+  const WorkspaceBackdrop({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    if (!(WorkspaceVisuals.of(context)?.blur ?? false)) {
+      return const SizedBox.expand();
+    }
+    final colors = Desk.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return RepaintBoundary(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            stops: const [0, .48, .72, 1],
+            colors: [
+              dark ? const Color(0xff244652) : const Color(0xffb6ded8),
+              colors.canvas,
+              dark ? const Color(0xff12242f) : const Color(0xffd9e7f4),
+              colors.canvas,
+            ],
+          ),
+        ),
+        child: CustomPaint(painter: _WorkspaceLines(colors.line)),
+      ),
+    );
+  }
+}
+
+class _WorkspaceLines extends CustomPainter {
+  const _WorkspaceLines(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color.withValues(alpha: .22)
+      ..strokeWidth = 1;
+    for (var x = 16.0; x < size.width; x += 64) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (var y = 16.0; y < size.height; y += 64) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WorkspaceLines oldDelegate) => oldDelegate.color != color;
 }
 
 class Notice extends StatelessWidget {
@@ -303,12 +413,44 @@ class Notice extends StatelessWidget {
 }
 
 class PageTitle extends StatelessWidget {
-  const PageTitle(this.label, {super.key});
-  final String label;
+  const PageTitle(
+    this.label, {
+    required this.indexLabel,
+    this.detail,
+    super.key,
+  });
+  final String label, indexLabel;
+  final String? detail;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    header: true,
-    child: Text(label, style: Theme.of(context).textTheme.headlineMedium),
-  );
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final colors = Desk.of(context);
+    final compact = WorkspaceVisuals.of(context)?.compact ?? false;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!compact) ...[
+          ExcludeSemantics(
+            child: Text(
+              indexLabel,
+              style: Desk.kicker.copyWith(color: colors.accent),
+            ),
+          ),
+          const SizedBox(height: 4),
+        ],
+        Semantics(
+          header: true,
+          child: Text(
+            label,
+            style: compact ? text.titleLarge : text.headlineMedium,
+          ),
+        ),
+        if (detail case final description?) ...[
+          const SizedBox(height: 3),
+          Text(description, style: text.bodySmall),
+        ],
+      ],
+    );
+  }
 }

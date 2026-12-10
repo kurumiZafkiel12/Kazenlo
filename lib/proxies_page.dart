@@ -84,9 +84,11 @@ class _ProxiesPageState extends State<ProxiesPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const PageTitle('代理'),
-                  const SizedBox(height: 4),
-                  Text('浏览策略组、切换节点并查看延迟。', style: text.bodySmall),
+                  const PageTitle(
+                    '代理',
+                    indexLabel: '02 / ROUTE',
+                    detail: '浏览策略组、切换节点并查看延迟。',
+                  ),
                   if (applyFailure != null) ...[
                     const SizedBox(height: Desk.gap),
                     Notice(

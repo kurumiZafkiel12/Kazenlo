@@ -8,6 +8,7 @@ import 'app_model.dart';
 import 'core_process.dart';
 import 'main.dart' show Destination;
 import 'theme.dart';
+import 'visuals.dart';
 
 class Overview extends StatelessWidget {
   const Overview(this.model, this.visit, {super.key});
@@ -58,98 +59,139 @@ class Overview extends StatelessWidget {
       if (core.apiUrl != null) _Endpoint('Clash Control API', core.apiUrl),
     ];
 
+    final compact = WorkspaceVisuals.of(context)?.compact ?? false;
+    final connection = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          liveRegion: true,
+          child: Column(
+            children: [
+              Text('内核状态', style: text.bodySmall),
+              Text(
+                core.phase.label,
+                textAlign: TextAlign.center,
+                style: text.headlineSmall?.copyWith(
+                  color: statusColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(height: compact ? 8 : 13),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+            minimumSize: Size(compact ? 132 : 152, compact ? 40 : 48),
+            shape: const StadiumBorder(),
+          ),
+          onPressed: model.busy || moving ? null : model.toggleCore,
+          icon: Icon(
+            core.hasProcess ? Icons.stop_rounded : Icons.power_settings_new,
+          ),
+          label: Text(action),
+        ),
+      ],
+    );
+    final routing = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          header: true,
+          child: Text('路由与系统接入', style: text.titleMedium),
+        ),
+        _routing(context),
+      ],
+    );
+    final profile = Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 4,
+      children: [
+        Text.rich(
+          TextSpan(
+            children: [
+              const TextSpan(text: '已应用配置  ·  '),
+              TextSpan(
+                text: model.applied.name,
+                style: Desk.mono.copyWith(color: colors.ink),
+              ),
+              if (model.unapplied)
+                TextSpan(
+                  text: '  ·  有未应用的草稿',
+                  style: TextStyle(color: colors.warn),
+                ),
+            ],
+          ),
+          style: text.bodySmall,
+        ),
+        TextButton.icon(
+          onPressed: () => visit(Destination.config),
+          icon: const Icon(Icons.layers_outlined, size: 17),
+          label: const Text('管理配置'),
+        ),
+      ],
+    );
     return ListView(
       key: const PageStorageKey('overview'),
       padding: const EdgeInsets.only(bottom: Desk.group),
       children: [
-        const PageTitle('概览'),
-        const SizedBox(height: 4),
-        Text('管理内核、当前配置与本地代理入口。', style: text.bodySmall),
-        const SizedBox(height: 20),
+        const PageTitle(
+          '概览',
+          indexLabel: '01 / OPERATE',
+          detail: '管理内核、当前配置与本地代理入口。',
+        ),
+        SizedBox(height: compact ? 10 : 18),
         Panel(
           child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: EdgeInsets.fromLTRB(
+              compact ? 12 : 20,
+              compact ? 12 : 20,
+              compact ? 12 : 20,
+              6,
+            ),
             child: LayoutBuilder(
-              builder: (context, constraints) {
-                final status = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('内核状态', style: text.bodySmall),
-                    const SizedBox(height: 4),
-                    Semantics(
-                      liveRegion: true,
-                      child: Wrap(
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Icon(Icons.circle, size: 10, color: statusColor),
-                          Text(
-                            core.phase.label,
-                            style: text.headlineSmall?.copyWith(
-                              color: statusColor,
-                              fontWeight: FontWeight.w700,
+              builder: (context, constraints) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (constraints.maxWidth >= 810) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: ExcludeSemantics(
+                              child: Text(
+                                'AVENROUTE\nCONTROL',
+                                style: Desk.kicker.copyWith(
+                                  color: colors.muted,
+                                  height: 1.6,
+                                ),
+                              ),
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-                final button = FilledButton.icon(
-                  onPressed: model.busy || moving ? null : model.toggleCore,
-                  icon: Icon(
-                    core.hasProcess
-                        ? Icons.stop_rounded
-                        : Icons.play_arrow_rounded,
-                  ),
-                  label: Text(action),
-                );
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (constraints.maxWidth >= 350)
-                      Row(
-                        children: [
-                          Expanded(child: status),
-                          button,
-                        ],
-                      )
-                    else ...[
-                      status,
-                      const SizedBox(height: 12),
-                      button,
-                    ],
-                    const SizedBox(height: 16),
-                    const Divider(),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 12,
-                      runSpacing: 8,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('已应用配置', style: text.bodySmall),
-                            Text(model.applied.name, style: text.titleMedium),
-                            if (model.unapplied)
-                              Text(
-                                '有未应用的草稿',
-                                style: TextStyle(color: colors.warn),
-                              ),
-                          ],
                         ),
-                        OutlinedButton.icon(
-                          onPressed: () => visit(Destination.config),
-                          icon: const Icon(Icons.layers_outlined, size: 18),
-                          label: const Text('管理配置'),
+                        SizedBox(width: 188, child: connection),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 14),
+                            child: routing,
+                          ),
                         ),
                       ],
                     ),
+                  ] else ...[
+                    connection,
+                    const SizedBox(height: 12),
+                    routing,
                   ],
-                );
-              },
+                  const SizedBox(height: 12),
+                  const Divider(),
+                  profile,
+                ],
+              ),
             ),
           ),
         ),
@@ -176,57 +218,62 @@ class Overview extends StatelessWidget {
           _linuxProxyStatus(),
         ],
         const SizedBox(height: Desk.gap),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final columns = constraints.maxWidth >= 640
-                ? 4
-                : constraints.maxWidth >= 250
-                ? 2
-                : 1;
-            final width =
-                (constraints.maxWidth - Desk.gap * (columns - 1)) / columns;
-            final metrics = [
-              (
-                '累计上传',
-                _formatBytes(model.traffic.uploadTotal),
-                Icons.arrow_upward,
-              ),
-              (
-                '累计下载',
-                _formatBytes(model.traffic.downloadTotal),
-                Icons.arrow_downward,
-              ),
-              ('活跃连接', '${model.traffic.activeConnections}', Icons.swap_horiz),
-              ('已加载策略组', '${model.proxyGroups.length}', Icons.hub_outlined),
-            ];
-            return Wrap(
-              spacing: Desk.gap,
-              runSpacing: Desk.gap,
-              children: [
-                for (final (label, value, icon) in metrics)
-                  SizedBox(
-                    width: width,
-                    child: Panel(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+        Panel(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth >= 640 ? 4 : 2;
+                final width = constraints.maxWidth / columns;
+                final metrics = [
+                  (
+                    '累计上传',
+                    _formatBytes(model.traffic.uploadTotal),
+                    Icons.arrow_upward,
+                  ),
+                  (
+                    '累计下载',
+                    _formatBytes(model.traffic.downloadTotal),
+                    Icons.arrow_downward,
+                  ),
+                  (
+                    '活跃连接',
+                    '${model.traffic.activeConnections}',
+                    Icons.swap_horiz,
+                  ),
+                  ('已加载策略组', '${model.proxyGroups.length}', Icons.hub_outlined),
+                ];
+                return Wrap(
+                  runSpacing: 6,
+                  children: [
+                    for (final (label, value, icon) in metrics)
+                      SizedBox(
+                        width: width,
+                        child: Row(
                           children: [
-                            Icon(icon, size: 17, color: colors.accent),
-                            const SizedBox(height: 6),
-                            Text(label, style: text.bodySmall),
-                            Text(model.running ? value : '—', style: Desk.mono),
+                            Icon(icon, size: 16, color: colors.accent),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(label, style: text.bodySmall),
+                                  Text(
+                                    model.running ? value : '—',
+                                    style: Desk.mono,
+                                  ),
+                                ],
+                              ),
+                            ),
                           ],
                         ),
                       ),
-                    ),
-                  ),
-              ],
-            );
-          },
+                  ],
+                );
+              },
+            ),
+          ),
         ),
-        const SizedBox(height: Desk.group),
-        _Section('路由与系统接入', child: _routing(context)),
         const SizedBox(height: Desk.group),
         _Section(
           '监听入口',
@@ -333,7 +380,7 @@ class Overview extends StatelessWidget {
         !model.busy &&
         (!Platform.isLinux || (model.running && model.core.apiUrl != null));
     return Padding(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.only(top: 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -378,7 +425,9 @@ class Overview extends StatelessWidget {
                 if (Platform.isLinux || model.supportsTun)
                   Tooltip(
                     message: Platform.isLinux
-                        ? 'Linux TUN 后端与提权 helper 未随包提供，点击可查看原因。'
+                        ? (model.supportsTun
+                              ? '需要系统授权才能启用 TUN 网卡。'
+                              : '当前安装不支持 Linux TUN，点击可查看原因。')
                         : '需要 wintun.dll 和管理员权限。',
                     child: _OptionSwitch(
                       key: const ValueKey('tun-switch'),

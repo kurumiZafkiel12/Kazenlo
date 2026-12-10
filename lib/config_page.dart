@@ -319,9 +319,12 @@ class _ConfigPageState extends State<ConfigPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const PageTitle('配置'),
+          const PageTitle(
+            '配置',
+            indexLabel: '03 / PROFILES',
+            detail: '导入配置、编辑规则并应用到内核。',
+          ),
           const SizedBox(height: 18),
-          // Clash Verge Rev style top subscription URL import bar
           Panel(
             child: Padding(
               padding: const EdgeInsets.all(14),

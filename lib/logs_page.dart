@@ -101,80 +101,94 @@ class _LogsPageState extends State<LogsPage> {
     _rendered = _frozen ?? widget.model.history;
     final entries = _filtered(_rendered);
     if (widget.active && _frozen == null) _jumpToLatest();
+    final controls = <Widget>[
+      SizedBox(
+        width: 230,
+        child: TextField(
+          decoration: const InputDecoration(
+            prefixIcon: Icon(Icons.search, size: 18),
+            labelText: '搜索日志',
+          ),
+          onChanged: (value) => setState(() {
+            _query = value;
+            _jumpToLatest();
+          }),
+        ),
+      ),
+      SizedBox(
+        width: 118,
+        child: DropdownButtonFormField<LogSource?>(
+          initialValue: _source,
+          decoration: const InputDecoration(labelText: '来源'),
+          isDense: true,
+          isExpanded: true,
+          items: [
+            const DropdownMenuItem(value: null, child: Text('全部')),
+            for (final source in LogSource.values)
+              DropdownMenuItem(value: source, child: Text(source.label)),
+          ],
+          onChanged: (source) => setState(() {
+            _source = source;
+            _jumpToLatest();
+          }),
+        ),
+      ),
+      OutlinedButton.icon(
+        onPressed: _toggleFollow,
+        icon: Icon(_frozen == null ? Icons.pause : Icons.play_arrow, size: 17),
+        label: Text(_frozen == null ? '暂停跟随' : '恢复跟随'),
+      ),
+      OutlinedButton.icon(
+        onPressed: entries.isEmpty ? null : () => _copy(entries),
+        icon: const Icon(Icons.copy_outlined, size: 16),
+        label: Semantics(
+          liveRegion: true,
+          child: Text(_copyFeedback ?? '复制结果'),
+        ),
+      ),
+      OutlinedButton.icon(
+        onPressed: entries.isEmpty
+            ? null
+            : () => _copy(
+                entries.length > 50
+                    ? entries.sublist(entries.length - 50)
+                    : entries,
+              ),
+        icon: const Icon(Icons.bug_report_outlined, size: 16),
+        label: const Text('复制最近50行诊断'),
+      ),
+    ];
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const PageTitle('日志'),
+          const PageTitle(
+            '日志',
+            indexLabel: '04 / TRACE',
+            detail: '筛选、跟随与复制内核诊断。',
+          ),
           const SizedBox(height: 17),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              SizedBox(
-                width: 230,
-                child: TextField(
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search, size: 18),
-                    labelText: '搜索日志',
+          LayoutBuilder(
+            builder: (context, constraints) => constraints.maxWidth < 500
+                ? SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final control in controls)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: control,
+                          ),
+                      ],
+                    ),
+                  )
+                : Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: controls,
                   ),
-                  onChanged: (value) => setState(() {
-                    _query = value;
-                    _jumpToLatest();
-                  }),
-                ),
-              ),
-              SizedBox(
-                width: 118,
-                child: DropdownButtonFormField<LogSource?>(
-                  initialValue: _source,
-                  decoration: const InputDecoration(labelText: '来源'),
-                  isDense: true,
-                  isExpanded: true,
-                  items: [
-                    const DropdownMenuItem(value: null, child: Text('全部')),
-                    for (final source in LogSource.values)
-                      DropdownMenuItem(
-                        value: source,
-                        child: Text(source.label),
-                      ),
-                  ],
-                  onChanged: (source) => setState(() {
-                    _source = source;
-                    _jumpToLatest();
-                  }),
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: _toggleFollow,
-                icon: Icon(
-                  _frozen == null ? Icons.pause : Icons.play_arrow,
-                  size: 17,
-                ),
-                label: Text(_frozen == null ? '暂停跟随' : '恢复跟随'),
-              ),
-              OutlinedButton.icon(
-                onPressed: entries.isEmpty ? null : () => _copy(entries),
-                icon: const Icon(Icons.copy_outlined, size: 16),
-                label: Semantics(
-                  liveRegion: true,
-                  child: Text(_copyFeedback ?? '复制结果'),
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: entries.isEmpty
-                    ? null
-                    : () => _copy(
-                        entries.length > 50
-                            ? entries.sublist(entries.length - 50)
-                            : entries,
-                      ),
-                icon: const Icon(Icons.bug_report_outlined, size: 16),
-                label: const Text('复制最近50行诊断'),
-              ),
-            ],
           ),
           const SizedBox(height: 12),
           Expanded(
