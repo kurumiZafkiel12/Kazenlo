@@ -48,6 +48,7 @@ class CoreProcess {
   String? apiUrl;
   String? tunDevice;
   String? tunError;
+  int? get tunRouteCount => _current?.tunRouteCount;
   String? error;
   _CoreRun? _current;
   bool get hasProcess => _current != null;
@@ -88,8 +89,9 @@ class CoreProcess {
     File executable,
     File snapshot,
     String version,
-    ParsedConfig config,
-  ) async {
+    ParsedConfig config, {
+    bool? tunOverride,
+  }) async {
     if (_current != null) throw StateError('上一个内核尚未退出。');
     phase = CorePhase.starting;
     tunDevice = null;
@@ -98,10 +100,26 @@ class CoreProcess {
     changed();
     _CoreRun? run;
     try {
-      final process = await Process.start(executable.path, [
-        snapshot.path,
-      ], workingDirectory: executable.parent.path);
-      run = _CoreRun(process, expectApi: config.externalController != null);
+      final stopFile = Platform.isWindows
+          ? File('${snapshot.path}.stop')
+          : null;
+      final process = await Process.start(
+        executable.path,
+        [snapshot.path],
+        workingDirectory: executable.parent.path,
+        environment: stopFile == null
+            ? null
+            : {
+                'AVENROUTE_STOP_FILE': stopFile.path,
+                if (tunOverride != null)
+                  'AVENROUTE_TUN_ENABLE': tunOverride ? '1' : '0',
+              },
+      );
+      run = _CoreRun(
+        process,
+        expectApi: config.externalController != null,
+        stopFile: stopFile,
+      );
       _current = run;
       log(LogSource.system, '已启动内核进程 PID ${process.pid}');
       unawaited(_read(process.stdout, LogSource.stdout, run));
@@ -201,6 +219,9 @@ class CoreProcess {
           run.http = line.substring(13).trim();
         }
         if (line.startsWith('API ')) run.apiUrl = line.substring(4).trim();
+        if (line.startsWith('TUN-ROUTES ')) {
+          run.tunRouteCount = int.tryParse(line.substring(11).trim());
+        }
         if (line.startsWith('TUN ')) {
           run.tunDevice = line.substring(4).trim();
           if (_current == run) {
@@ -254,10 +275,37 @@ class CoreProcess {
       }
     }
     if (!run.tunSettled.isCompleted) run.tunSettled.complete();
+    final stopFile = run.stopFile;
+    if (stopFile != null) {
+      try {
+        if (await stopFile.exists()) await stopFile.delete();
+      } on FileSystemException catch (error) {
+        log(LogSource.system, '无法删除退出标记。$error');
+      }
+    }
     run.exited.complete();
   }
 
   Future<void> _terminate(_CoreRun run) async {
+    final stopFile = run.stopFile;
+    if (stopFile != null && run.tunRouteCount != null && _current == run) {
+      try {
+        await stopFile.writeAsString('', flush: true);
+        await run.exited.future.timeout(const Duration(seconds: 8));
+        return;
+      } on TimeoutException {
+        log(LogSource.system, '等待内核清理 TUN 路由超时，正在结束内核。');
+      } on FileSystemException catch (error) {
+        log(LogSource.system, '无法请求内核清理 TUN 路由。$error');
+      } finally {
+        // The process can exit while the marker is being written.
+        try {
+          if (await stopFile.exists()) await stopFile.delete();
+        } on FileSystemException catch (error) {
+          log(LogSource.system, '无法删除退出标记。$error');
+        }
+      }
+    }
     run.process.kill();
     try {
       await run.exited.future.timeout(
@@ -309,7 +357,10 @@ class CoreProcess {
 }
 
 class _CoreRun {
-  _CoreRun(this.process, {this.expectApi = false});
+  _CoreRun(this.process, {this.expectApi = false, this.stopFile});
+
+  final File? stopFile;
+  int? tunRouteCount;
 
   final Process process;
   final bool expectApi;

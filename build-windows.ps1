@@ -1,30 +1,28 @@
 param(
   [string]$Flutter = 'flutter',
+  [string]$CoreExecutable,
+  [string]$CoreSha256,
   [switch]$Offline
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ($CoreExecutable) { $CoreExecutable = (Resolve-Path -LiteralPath $CoreExecutable).Path }
 Push-Location $PSScriptRoot
 try {
-  $coreVersion = '0.1.4'
-  $sha = '12236FF149E9F0CB327D1C1EC8C82C8B68ECA4D03CBA9DFA476700F5B6104050'
-  $asset = "AvenRoute-$coreVersion-windows-x86_64.zip"
+  $coreVersion = '0.1.5'
+  if (!$CoreExecutable -or $CoreSha256 -notmatch '^[a-fA-F0-9]{64}$') {
+    throw "Provide the Windows x64 AvenRoute $coreVersion candidate via -CoreExecutable and -CoreSha256."
+  }
+  if ((Get-FileHash -LiteralPath $CoreExecutable).Hash -ne $CoreSha256) {
+    throw 'AvenRoute executable SHA-256 mismatch.'
+  }
+  $versionOutput = & $CoreExecutable --version
+  if ($LASTEXITCODE -ne 0 -or $versionOutput -ne "AvenRoute $coreVersion") {
+    throw "Expected AvenRoute $coreVersion."
+  }
   New-Item -ItemType Directory -Force vendor | Out-Null
-  $zipPath = Join-Path $PSScriptRoot "vendor/$asset"
-  if (!(Test-Path -LiteralPath $zipPath)) {
-    Invoke-WebRequest "https://github.com/kurumiZafkiel12/AvenRoute/releases/download/v$coreVersion/$asset" -OutFile $zipPath
-  }
-  if ((Get-FileHash -LiteralPath $zipPath).Hash -ne $sha) { throw 'AvenRoute archive SHA-256 mismatch.' }
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
-  try {
-    $entry = $archive.GetEntry('AvenRoute.exe')
-    if (!$entry) { throw 'The pinned archive does not contain AvenRoute.exe.' }
-    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $PSScriptRoot 'vendor/avenroute.exe'), $true)
-  } finally {
-    $archive.Dispose()
-  }
+  Copy-Item -LiteralPath $CoreExecutable -Destination 'vendor/avenroute.exe' -Force
   $driver = Join-Path $PSScriptRoot 'vendor/wintun-0.14.1.zip'
   if (!(Test-Path -LiteralPath $driver)) {
     Invoke-WebRequest 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile $driver

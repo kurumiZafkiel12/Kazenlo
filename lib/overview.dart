@@ -428,16 +428,18 @@ class Overview extends StatelessWidget {
                         ? (model.supportsTun
                               ? '需要系统授权才能启用 TUN 网卡。'
                               : '当前安装不支持 Linux TUN，点击可查看原因。')
-                        : '需要 wintun.dll 和管理员权限。',
+                        : '通过 YAML 配置接管指定 IPv4 或 IPv6 网段。',
                     child: _OptionSwitch(
                       key: const ValueKey('tun-switch'),
-                      label: 'TUN 网卡（实验）',
+                      label: Platform.isWindows ? 'TUN 网卡' : 'TUN 网卡（实验）',
                       value: model.tunEnabled,
                       onChanged: model.busy ? null : model.setTunMode,
                     ),
                   ),
               ],
             ),
+          if (Platform.isWindows && model.tunEnabled)
+            Text(model.tunStatus, style: Theme.of(context).textTheme.bodySmall),
           if (Platform.isLinux &&
               message != null &&
               message.startsWith('Linux TUN 启动失败：')) ...[

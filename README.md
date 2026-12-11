@@ -4,9 +4,22 @@ Desktop controller for the **AvenRoute** proxy core.
 
 ## Windows x64
 
-Run the installer or extract the entire portable ZIP and start Kazenlo.exe. The Windows build includes AvenRoute v0.1.4, the signed amd64 Wintun DLL, and the new glass workspace. Import your configuration or subscription, then start the core from the overview. The system proxy switch is separate from core startup.
+Run the installer or extract the entire portable ZIP and start Kazenlo.exe. Windows requests administrator approval at startup. The Windows build includes the AvenRoute v0.1.5 candidate and the signed amd64 Wintun DLL. The default visual setting uses the simplified workspace. Import a configuration and start the core from the overview. The system proxy switch controls the Windows proxy settings for the account running Kazenlo.
 
-Windows TUN is experimental. It requires administrator privileges and externally configured capture routes. The adapter-ready status confirms the driver session, while system traffic depends on the routes in Windows.
+To capture specific IPv4 or IPv6 destinations, put a `tun` section like this in your YAML profile, replace the documentation ranges with the network ranges for your proxy rules, apply it, and enable **TUN 网卡**:
+
+```yaml
+tun:
+  enable: false # The overview switch enables the adapter for this session.
+  auto-route: true
+  route-address:
+    - 203.0.113.0/24
+    - 2001:db8::/64
+```
+
+Use proxy rules for the captured destinations. Keep proxy servers, bootstrap DNS and DIRECT destinations outside the capture ranges so the core can reach them using the physical network. With an empty list, Kazenlo reports adapter readiness. Capture routes are installed in the Windows active store and removed on orderly stop. Default and split-default routes are rejected.
+
+To build the Windows candidate from source, build AvenRoute v0.1.5 for x64 with the MSVC toolchain. Run `build-windows.ps1 -CoreExecutable <path-to-avenroute.exe> -CoreSha256 <sha256>` from the Kazenlo source tree. The script verifies version and checksum and bundles the official Wintun DLL.
 
 ## Linux x64
 

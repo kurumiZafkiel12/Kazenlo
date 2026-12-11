@@ -87,8 +87,8 @@ class ClashApiClient {
 
   Future<int?> testDelay(
     String name, {
-    String url = 'http://www.gstatic.com/generate_204',
-    int timeoutMs = 4000,
+    String url = 'https://www.gstatic.com/generate_204',
+    int timeoutMs = 8000,
   }) async {
     final encoded = Uri.encodeComponent(name);
     final qUrl = Uri.encodeQueryComponent(url);

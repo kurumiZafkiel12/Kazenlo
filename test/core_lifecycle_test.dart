@@ -163,7 +163,12 @@ void main() {
       // Only exercise missing-driver rollback in a driver-free fixture.
       // The standard portable build bundles Wintun, which could open an adapter.
       if (!File(p.join(bundle, 'wintun.dll')).existsSync()) {
+        final before = model.applied.text;
+        model.edit('# unsaved edit\n${model.draft.text}');
+        final unsaved = model.draft.text;
         await model.setTunMode(true);
+        expect(model.applied.text, before);
+        expect(model.draft.text, unsaved);
         expect(model.tunEnabled, isFalse);
         expect(model.applyFailure, contains('TUN'));
         expect(model.running, isTrue);

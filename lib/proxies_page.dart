@@ -329,8 +329,15 @@ class _NodeCard extends StatelessWidget {
   static String _shortError(String? err) {
     if (err == null || err.isEmpty) return '失败';
     final lower = err.toLowerCase();
-    if (lower.contains('timeout') || lower.contains('timed out')) return '超时';
-    if (lower.contains('auth') ||
+    if (lower.contains('timeout') || lower.contains('timed out')) {
+      if (lower.contains('opening proxy connection')) return '连接超时';
+      if (lower.contains('negotiating tls')) return '目标握手超时';
+      if (lower.contains('http probe')) return '探测发送超时';
+      if (lower.contains('http response')) return '目标响应超时';
+      return '超时';
+    }
+    if (lower.contains('peer rejected session') ||
+        lower.contains('auth') ||
         lower.contains('unauthorized') ||
         lower.contains('password')) {
       return '认证失败';
@@ -345,7 +352,7 @@ class _NodeCard extends StatelessWidget {
     if (lower.contains('refused') || lower.contains('unreachable')) {
       return '连接拒绝';
     }
-    if (lower.contains('status') || lower.contains('non-http')) return '状态异常';
+    if (lower.contains('status') || lower.contains('non-http')) return '响应异常';
     if (lower.contains('unsupported')) return '未支持';
     return '失败';
   }

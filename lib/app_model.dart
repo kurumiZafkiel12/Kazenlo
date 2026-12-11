@@ -39,7 +39,17 @@ class AppModel extends ChangeNotifier {
 
   static const baseline = '0.1.1';
   static const linuxBaseline = '0.1.4';
-  static const windowsBaseline = '0.1.4';
+  static bool _olderVersion(String current, String baseline) {
+    final currentParts = current.split('.').map(BigInt.parse).toList();
+    final baselineParts = baseline.split('.').map(BigInt.parse).toList();
+    for (var i = 0; i < baselineParts.length; i++) {
+      final result = currentParts[i].compareTo(baselineParts[i]);
+      if (result != 0) return result < 0;
+    }
+    return false;
+  }
+
+  static const windowsBaseline = '0.1.5';
   static String get bundledVersion => Platform.isLinux
       ? linuxBaseline
       : Platform.isWindows
@@ -56,6 +66,8 @@ class AppModel extends ChangeNotifier {
   late Profile saved;
   late Profile draft;
   late Profile applied;
+  Profile? _windowsTunProfile;
+  bool? _windowsTunOverride;
   List<StoredProfile> profiles = [];
   String? activeProfileId;
   Map<String, String> selectedProxies = {};
@@ -92,6 +104,9 @@ class AppModel extends ChangeNotifier {
   CoreRelease? update;
   Timer? _updateTimer;
   Timer? _pollTimer;
+  bool _runtimePolling = true;
+  bool _updatesStarted = false;
+  bool _runtimePollInProgress = false;
   var _disposed = false;
   Future<void>? _shutdown;
   Completer<void>? _activeOperation;
@@ -122,6 +137,13 @@ class AppModel extends ChangeNotifier {
       running ? CoreProcess.localAddress(core.mixed ?? core.socks) : null;
 
   bool get tunEnabled => running && core.tunDevice != null;
+  String get tunStatus {
+    final count = core.tunRouteCount;
+    return count != null && count > 0
+        ? 'TUN 已接管 $count 个配置网段。'
+        : 'TUN 网卡已就绪。可在 YAML 的 tun.route-address 中指定网段。';
+  }
+
   Profile get example => exampleYaml;
   File get _settings => File(p.join(data.path, 'settings.json'));
   String get _sysProxyBackupPath => p.join(
@@ -226,15 +248,18 @@ class AppModel extends ChangeNotifier {
     final tomlFile = File(p.join(bin, 'avenroute.example.toml'));
     final exampleToml = Profile(
       'avenroute.example.toml',
-      await tomlFile.exists() ? await tomlFile.readAsString() : 'socks5 = "127.0.0.1:1080"\nhttp_connect = "127.0.0.1:8080"\ndefault_action = "direct"\n',
+      await tomlFile.exists()
+          ? await tomlFile.readAsString()
+          : 'socks5 = "127.0.0.1:1080"\nhttp_connect = "127.0.0.1:8080"\ndefault_action = "direct"\n',
     );
     const exampleYaml = Profile(
       'default.yaml',
       'mixed-port: 7890\nallow-lan: false\nmode: rule\nexternal-controller: 127.0.0.1:9090\nrules:\n  - MATCH,DIRECT\n',
     );
 
-    final instance = await File(p.join(data.path, 'session.lock'))
-        .open(mode: FileMode.append);
+    final instance = await File(
+      p.join(data.path, 'session.lock'),
+    ).open(mode: FileMode.append);
     try {
       await instance.lock(FileLock.exclusive);
     } on FileSystemException {
@@ -278,6 +303,9 @@ class AppModel extends ChangeNotifier {
           );
         }
         if (Platform.isLinux) {
+          model.version = bundledVersion;
+        } else if (Platform.isWindows &&
+            _olderVersion(version, bundledVersion)) {
           model.version = bundledVersion;
         } else if (await model._executable(version).exists()) {
           model.version = version;
@@ -468,22 +496,39 @@ class AppModel extends ChangeNotifier {
   }
 
   void startUpdates() {
+    _updatesStarted = true;
     if (supportsCoreUpdates) {
       _updateTimer ??= Timer.periodic(
         const Duration(hours: 6),
         (_) => unawaited(checkUpdates()),
       );
     }
-    _pollTimer ??= Timer.periodic(
-      const Duration(seconds: 2),
-      (_) => unawaited(_pollRuntime()),
-    );
+    if (!Platform.isWindows || _runtimePolling) _startRuntimePolling();
     unawaited(checkUpdates());
   }
 
   @override
   void notifyListeners() {
     if (!_disposed) super.notifyListeners();
+  }
+
+  void _startRuntimePolling() {
+    _pollTimer ??= Timer.periodic(
+      Duration(seconds: Platform.isWindows ? 4 : 2),
+      (_) => unawaited(_pollRuntime()),
+    );
+  }
+
+  void setRuntimePolling(bool enabled) {
+    if (!Platform.isWindows || _runtimePolling == enabled) return;
+    _runtimePolling = enabled;
+    if (!enabled) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    } else if (_updatesStarted && !_disposed && _shutdown == null) {
+      _startRuntimePolling();
+      unawaited(_pollRuntime());
+    }
   }
 
   /// Restore the desktop proxy and stop the owned child before window exit.
@@ -739,44 +784,6 @@ class AppModel extends ChangeNotifier {
     }
   });
 
-  static String _setYamlTunEnable(String yamlText, bool enable) {
-    final lines = const LineSplitter().convert(yamlText);
-    final out = <String>[];
-    var inTun = false;
-    var replacedEnable = false;
-    for (final line in lines) {
-      final trimmed = line.trim();
-      if (!line.startsWith(' ') &&
-          !line.startsWith('\t') &&
-          trimmed.isNotEmpty) {
-        if (inTun && !replacedEnable) {
-          out.add('  enable: $enable');
-          replacedEnable = true;
-        }
-        inTun = trimmed == 'tun:';
-      }
-      if (inTun && trimmed.startsWith('enable:')) {
-        out.add('  enable: $enable');
-        replacedEnable = true;
-        continue;
-      }
-      out.add(line);
-    }
-    if (inTun && !replacedEnable) {
-      out.add('  enable: $enable');
-      replacedEnable = true;
-    }
-    if (!replacedEnable) {
-      out
-        ..add('')
-        ..add('tun:')
-        ..add('  enable: $enable')
-        ..add('  device: AvenRoute')
-        ..add('  auto-route: false');
-    }
-    return '${out.join('\n')}\n';
-  }
-
   Future<void> setTunMode(bool enable) => _operation(() async {
     if (Platform.isLinux) {
       throw const FormatException(
@@ -784,72 +791,37 @@ class AppModel extends ChangeNotifier {
         '即使系统有 pkexec，也无法启动。请使用系统代理或本地 HTTP/SOCKS5 代理。',
       );
     }
-    if (!draft.isYaml) {
-      throw const FormatException(
-        'TUN 模式需要 Mihomo YAML 配置。请先在「配置」页导入订阅或新建 YAML。',
-      );
+    final profile = applied;
+    if (!profile.isYaml) {
+      throw const FormatException('请先应用一份 Mihomo YAML 配置，再开启 TUN。');
     }
-    final previousDraft = draft;
-    final previousApplied = applied;
+
+    final previousProfile = _windowsTunProfile;
+    final previousOverride = _windowsTunOverride;
     final wasRunning = running;
-    final next = Profile(draft.name, _setYamlTunEnable(draft.text, enable));
-
-    if (!enable) {
-      draft = next;
-      final updatedProfiles = _syncActiveProfileText(next);
-      await _persist(saved: next, profiles: updatedProfiles);
-      profiles = updatedProfiles;
-      saved = next;
-      await _applyProfileInternal(next, autoStart: wasRunning);
-      configurationMessage = '已关闭 TUN 虚拟网卡。';
-      return;
-    }
-
-    // Attempt to start core with TUN enabled and verify actual adapter readiness
+    _windowsTunProfile = profile;
+    _windowsTunOverride = enable;
     applyFailure = null;
-    if (core.hasProcess) await core.stop();
     try {
-      await _launch(next, version);
-    } catch (error) {
-      applyFailure = 'TUN 启动失败：${_message(error)}';
-      configurationMessage = applyFailure;
-      await _restore(previousApplied, version, wasRunning);
-      return;
-    }
-
-    final ready = await core.waitForTunReady();
-    if (!ready) {
-      final reason =
-          core.tunError ?? '虚拟网卡未就绪（请确认程序目录存在 wintun.dll 并以管理员身份运行）。';
-      applyFailure = 'TUN 虚拟网卡启动失败：$reason';
-      configurationMessage = applyFailure;
-      _log(LogSource.system, applyFailure!);
-      // Roll back to non-TUN profile so regular proxy remains usable
-      final rollback = Profile(
-        previousDraft.name,
-        _setYamlTunEnable(previousDraft.text, false),
-      );
-      draft = rollback;
-      saved = rollback;
       if (core.hasProcess) await core.stop();
-      if (wasRunning) {
-        try {
-          await _launch(rollback, version);
-          await refreshRuntimeState(restoreSelections: true);
-        } catch (_) {}
+      await _launch(profile, version);
+      if (enable && !await core.waitForTunReady()) {
+        throw FormatException(core.tunError ?? '内核未报告 TUN 网卡就绪。');
       }
-      return;
+      if (!enable && core.tunDevice != null) {
+        throw const FormatException('内核没有关闭 TUN。');
+      }
+      await refreshRuntimeState(restoreSelections: true);
+      configurationMessage = enable ? tunStatus : '已关闭 TUN 虚拟网卡。';
+      _log(LogSource.system, configurationMessage!);
+    } catch (error) {
+      _windowsTunProfile = previousProfile;
+      _windowsTunOverride = previousOverride;
+      applyFailure = 'TUN ${enable ? '启动' : '关闭'}失败：${_message(error)}';
+      if (core.hasProcess) await core.stop();
+      await _restore(profile, version, wasRunning);
+      configurationMessage = applyFailure;
     }
-
-    draft = next;
-    final updatedProfiles = _syncActiveProfileText(next);
-    await _persist(saved: next, applied: next, profiles: updatedProfiles);
-    profiles = updatedProfiles;
-    saved = next;
-    applied = next;
-    await refreshRuntimeState(restoreSelections: true);
-    configurationMessage = 'TUN 虚拟网卡已就绪（${core.tunDevice}）。捕获路由需另行配置。';
-    _log(LogSource.system, configurationMessage!);
   });
 
   Future<void> setRouteMode(String mode) async {
@@ -895,19 +867,27 @@ class AppModel extends ChangeNotifier {
     }
   }
 
-  Future<bool> testDelay(String proxyName) async {
+  Future<bool> testDelay(String proxyName, {bool notify = true}) async {
     final api = _api;
+    final generation = _runtimeGeneration;
     if (api == null || !running) return false;
     try {
       final ms = await api.testDelay(proxyName);
-      liveDelays[proxyName] = ms;
-      liveDelayErrors.remove(proxyName);
-      notifyListeners();
-      return ms != null && ms >= 0;
+      if (_disposed || generation != _runtimeGeneration) return false;
+      final ok = ms != null && ms >= 0;
+      liveDelays[proxyName] = ok ? ms : -1;
+      if (ok) {
+        liveDelayErrors.remove(proxyName);
+      } else {
+        liveDelayErrors[proxyName] = '控制接口未返回有效延迟。';
+      }
+      if (notify) notifyListeners();
+      return ok;
     } catch (error) {
+      if (_disposed || generation != _runtimeGeneration) return false;
       liveDelays[proxyName] = -1;
       liveDelayErrors[proxyName] = _message(error);
-      notifyListeners();
+      if (notify) notifyListeners();
       return false;
     }
   }
@@ -915,6 +895,7 @@ class AppModel extends ChangeNotifier {
   Future<void> testGroupDelays(String groupName) async {
     final group = proxies[groupName];
     if (group == null || testingDelays || !running) return;
+    final generation = _runtimeGeneration;
     testingDelays = true;
     proxyMessage = '正在测速「$groupName」…';
     notifyListeners();
@@ -928,7 +909,11 @@ class AppModel extends ChangeNotifier {
           i,
           (i + batchSize).clamp(0, targets.length),
         );
-        final results = await Future.wait(slice.map(testDelay));
+        final results = await Future.wait(
+          slice.map((member) => testDelay(member, notify: false)),
+        );
+        if (_disposed || generation != _runtimeGeneration) return;
+        notifyListeners();
         for (final ok in results) {
           if (ok) {
             okCount++;
@@ -941,7 +926,7 @@ class AppModel extends ChangeNotifier {
           '「$groupName」测速完成：成功 $okCount / 失败 $failCount（悬停失败卡片可查看原因）。';
     } finally {
       testingDelays = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -1252,20 +1237,30 @@ class AppModel extends ChangeNotifier {
   Future<void> _pollRuntime() async {
     if (!busy) _refreshLinuxSystemProxyStatus();
     final api = _api;
-    if (api == null || !running) return;
+    if (api == null || !running || _runtimePollInProgress) return;
+    _runtimePollInProgress = true;
     final generation = _runtimeGeneration;
     try {
       final snapshot = await api.getConnections();
-      if (_runtimeGeneration != generation) return;
+      if (_runtimeGeneration != generation || _disposed) return;
+      final previous = traffic;
+      var changed =
+          previous.uploadTotal != snapshot.uploadTotal ||
+          previous.downloadTotal != snapshot.downloadTotal ||
+          previous.activeConnections != snapshot.activeConnections;
       traffic = snapshot;
       if (proxies.isEmpty) {
         final payload = await api.getProxies();
-        if (_runtimeGeneration != generation) return;
+        if (_runtimeGeneration != generation || _disposed) return;
+        changed = changed || payload.proxies.isNotEmpty;
         proxies = payload.proxies;
         groupOrder = payload.groupOrder;
       }
-      notifyListeners();
-    } catch (_) {}
+      if (changed) notifyListeners();
+    } catch (_) {
+    } finally {
+      _runtimePollInProgress = false;
+    }
   }
 
   Future<int> _allocateFreePort() async {
@@ -1382,7 +1377,15 @@ class AppModel extends ChangeNotifier {
           await driver.copy(installed.path);
         }
       }
-      await core.launch(executable, snapshot, version, parsed);
+      await core.launch(
+        executable,
+        snapshot,
+        version,
+        parsed,
+        tunOverride: identical(profile, _windowsTunProfile)
+            ? _windowsTunOverride
+            : null,
+      );
     } finally {
       try {
         await snapshot.delete();

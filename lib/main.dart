@@ -19,7 +19,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     final model = await AppModel.load();
-    if (Platform.isLinux) {
+    if (Platform.isWindows || Platform.isLinux) {
       AppLifecycleListener(
         onExitRequested: () async {
           try {
@@ -43,7 +43,9 @@ Future<void> main() async {
     runApp(
       Kazenlo(
         model,
-        lowCapacity: capture == null && await detectLowCapacity(),
+        lowCapacity:
+            capture == null &&
+            (Platform.isWindows || await detectLowCapacity()),
         preference: capture == null ? preference : VisualPreference.full,
         onPreferenceChanged: capture == null
             ? (value) => _savePreference(model, preferenceFile, value)
@@ -161,14 +163,17 @@ class Kazenlo extends StatelessWidget {
   final Destination initialPage;
   final ThemeMode? themeOverride;
 
+  static final _lightTheme = Desk.theme(Brightness.light);
+  static final _darkTheme = Desk.theme(Brightness.dark);
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: model,
     builder: (context, _) => MaterialApp(
       title: 'Kazenlo',
       debugShowCheckedModeBanner: false,
-      theme: Desk.theme(Brightness.light),
-      darkTheme: Desk.theme(Brightness.dark),
+      theme: _lightTheme,
+      darkTheme: _darkTheme,
       themeMode: themeOverride ?? model.theme,
       themeAnimationDuration: Duration.zero,
       home: Shell(
@@ -226,7 +231,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    SchedulerBinding.instance.addTimingsCallback(_onTimings);
+    if (!widget.lowCapacity) {
+      SchedulerBinding.instance.addTimingsCallback(_onTimings);
+    }
+    _updateRuntimePolling();
   }
 
   @override
@@ -235,6 +243,19 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
+
+  void _updateRuntimePolling() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    widget.model.setRuntimePolling(
+      (destination == Destination.overview ||
+              destination == Destination.proxies) &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      _updateRuntimePolling();
 
   @override
   void didHaveMemoryPressure() {
@@ -270,6 +291,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (value == destination) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => destination = value);
+    _updateRuntimePolling();
   }
 
   @override
@@ -292,7 +314,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                const WorkspaceBackdrop(),
+                const RepaintBoundary(child: WorkspaceBackdrop()),
                 Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(
