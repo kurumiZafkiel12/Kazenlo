@@ -2,6 +2,12 @@
 
 Desktop controller for the **AvenRoute** proxy core.
 
+## Windows x64
+
+Run the installer or extract the entire portable ZIP and start Kazenlo.exe. The Windows build includes AvenRoute v0.1.4, the signed amd64 Wintun DLL, and the new glass workspace. Import your configuration or subscription, then start the core from the overview. The system proxy switch is separate from core startup.
+
+Windows TUN is experimental. It requires administrator privileges and externally configured capture routes. The adapter-ready status confirms the driver session, while system traffic depends on the routes in Windows.
+
 ## Linux x64
 
 The Linux bundle targets AvenRoute **v0.1.4**. Extract the entire archive and run `kazenlo` from the extracted bundle. Keep the bundled `avenroute` and native library with the application; installing the core separately or running the app as root is not required.

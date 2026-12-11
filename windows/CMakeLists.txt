@@ -113,6 +113,7 @@ install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/avenroute.exe"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/avenroute.example.yaml"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/avenroute.example.toml"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/wintun/bin/amd64/wintun.dll"
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 # Stage the MSVC redistributable DLLs beside the runner for portable execution.
 set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
@@ -121,3 +122,5 @@ if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
   install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 endif()
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/wintun/LICENSE.txt"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" RENAME WINTUN-LICENSE.txt COMPONENT Runtime)

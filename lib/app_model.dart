@@ -39,8 +39,12 @@ class AppModel extends ChangeNotifier {
 
   static const baseline = '0.1.1';
   static const linuxBaseline = '0.1.4';
-  static String get bundledVersion =>
-      Platform.isLinux ? linuxBaseline : baseline;
+  static const windowsBaseline = '0.1.4';
+  static String get bundledVersion => Platform.isLinux
+      ? linuxBaseline
+      : Platform.isWindows
+      ? windowsBaseline
+      : baseline;
   static const logLimit = 1500;
   final NativeCore native;
   final Directory data;
@@ -222,18 +226,15 @@ class AppModel extends ChangeNotifier {
     final tomlFile = File(p.join(bin, 'avenroute.example.toml'));
     final exampleToml = Profile(
       'avenroute.example.toml',
-      await tomlFile.exists()
-          ? await tomlFile.readAsString()
-          : 'socks5 = "127.0.0.1:1080"\nhttp_connect = "127.0.0.1:8080"\ndefault_action = "direct"\n',
+      await tomlFile.exists() ? await tomlFile.readAsString() : 'socks5 = "127.0.0.1:1080"\nhttp_connect = "127.0.0.1:8080"\ndefault_action = "direct"\n',
     );
     const exampleYaml = Profile(
       'default.yaml',
       'mixed-port: 7890\nallow-lan: false\nmode: rule\nexternal-controller: 127.0.0.1:9090\nrules:\n  - MATCH,DIRECT\n',
     );
 
-    final instance = await File(
-      p.join(data.path, 'session.lock'),
-    ).open(mode: FileMode.append);
+    final instance = await File(p.join(data.path, 'session.lock'))
+        .open(mode: FileMode.append);
     try {
       await instance.lock(FileLock.exclusive);
     } on FileSystemException {
@@ -281,8 +282,8 @@ class AppModel extends ChangeNotifier {
         } else if (await model._executable(version).exists()) {
           model.version = version;
         } else {
-          model.version = baseline;
-          model.applyFailure = '已切换至随附内核 v$baseline（旧版本 $version 未找到）。';
+          model.version = bundledVersion;
+          model.applyFailure = '已切换至随附内核 v$bundledVersion（旧版本 $version 未找到）。';
         }
       } catch (error) {
         final backup =
@@ -771,7 +772,7 @@ class AppModel extends ChangeNotifier {
         ..add('tun:')
         ..add('  enable: $enable')
         ..add('  device: AvenRoute')
-        ..add('  auto-route: true');
+        ..add('  auto-route: false');
     }
     return '${out.join('\n')}\n';
   }
@@ -847,7 +848,7 @@ class AppModel extends ChangeNotifier {
     saved = next;
     applied = next;
     await refreshRuntimeState(restoreSelections: true);
-    configurationMessage = 'TUN 虚拟网卡已就绪（${core.tunDevice}）。';
+    configurationMessage = 'TUN 虚拟网卡已就绪（${core.tunDevice}）。捕获路由需另行配置。';
     _log(LogSource.system, configurationMessage!);
   });
 
@@ -1371,7 +1372,17 @@ class AppModel extends ChangeNotifier {
       await snapshot.writeAsString(launchText, flush: true);
     }
     try {
-      await core.launch(_executable(version), snapshot, version, parsed);
+      final executable = _executable(version);
+      if (Platform.isWindows && executable.parent.path != bin) {
+        final driver = File(p.join(bin, 'wintun.dll'));
+        final installed = File(p.join(executable.parent.path, 'wintun.dll'));
+        if (await executable.exists() &&
+            !await installed.exists() &&
+            await driver.exists()) {
+          await driver.copy(installed.path);
+        }
+      }
+      await core.launch(executable, snapshot, version, parsed);
     } finally {
       try {
         await snapshot.delete();

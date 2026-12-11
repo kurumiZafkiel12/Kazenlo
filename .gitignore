@@ -52,3 +52,7 @@ app.*.map.json
 /vendor/avenroute.exe
 /vendor/README.md
 /vendor/CHANGELOG.md
+
+/vendor/AvenRoute-0.1.4-windows-x86_64.zip
+/vendor/wintun-0.14.1.zip
+/vendor/wintun/

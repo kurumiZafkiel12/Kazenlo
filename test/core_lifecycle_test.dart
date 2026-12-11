@@ -22,8 +22,18 @@ void main() {
         : false,
     () async {
       final temporary = await Directory.systemTemp.createTemp('kazenlo-test-');
+      final isolatedBin = await Directory(p.join(temporary.path, 'bin'))
+          .create();
+      for (final name in [
+        'avenroute.exe',
+        'avenroute.example.yaml',
+        'avenroute.example.toml',
+        'kazenlo_native.dll',
+      ]) {
+        await File(p.join(bundle!, name)).copy(p.join(isolatedBin.path, name));
+      }
       final model = await AppModel.load(
-        bundledDirectory: bundle,
+        bundledDirectory: isolatedBin.path,
         profileDirectory: temporary,
       );
       addTearDown(() async {
@@ -72,12 +82,11 @@ void main() {
 
       final updateSlot = Directory(p.join(temporary.path, 'kernels', '0.0.9'));
       await updateSlot.create(recursive: true);
-      final wrongVersion = await File(
-        p.join(bundle!, 'avenroute.exe'),
-      ).copy(p.join(updateSlot.path, 'avenroute.exe'));
+      final wrongVersion = await File(p.join(isolatedBin.path, 'avenroute.exe'))
+          .copy(p.join(updateSlot.path, 'avenroute.exe'));
       model.update = CoreRelease('0.0.9', wrongVersion.path);
       await model.installUpdate();
-      expect(model.version, AppModel.baseline);
+      expect(model.version, AppModel.windowsBaseline);
       expect(model.running, isTrue);
       expect(model.applyFailure, contains('内核版本与预期不符'));
 
@@ -99,9 +108,8 @@ void main() {
         model.history.any((entry) => entry.source == LogSource.stderr),
         isTrue,
       );
-      final reloaded = await File(
-        p.join(temporary.path, 'settings.json'),
-      ).readAsString();
+      final reloaded = await File(p.join(temporary.path, 'settings.json'))
+          .readAsString();
       expect(reloaded, contains('合格配置'));
 
       // Verify Mihomo YAML node share link import + Clash API runtime control

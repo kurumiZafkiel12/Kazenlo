@@ -11,7 +11,7 @@ import tempfile
 def detect_baseline_version() -> str:
     app_model = Path(__file__).resolve().parent.parent / "lib" / "app_model.dart"
     text = app_model.read_text(encoding="utf-8")
-    match = re.search(r"static\s+const\s+baseline\s*=\s*'(\d+\.\d+\.\d+)'", text)
+    match = re.search(r"static\s+const\s+windowsBaseline\s*=\s*'(\d+\.\d+\.\d+)'", text)
     if not match:
         raise RuntimeError(f"Could not detect baseline core version from {app_model}")
     return match.group(1)
