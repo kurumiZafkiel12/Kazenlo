@@ -88,3 +88,8 @@ String windowsDevBanner() => DynamicLibrary.executable()
       'KazenloDevBanner',
     )()
     .toDartString();
+
+bool windowsPortableTest() =>
+    DynamicLibrary.executable()
+        .lookupFunction<Int32 Function(), int Function()>('KazenloPortableTest')() ==
+    1;

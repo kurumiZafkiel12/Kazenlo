@@ -29,3 +29,8 @@ KAZENLO_DEV_TRUST 默认 OFF，仅通过 build-windows.ps1 -DevTrust 显式开�
 稳定 Release 附件 update.json 包含 payload、signature 两个 Base64 字段。签名覆盖解码后的原始 UTF-8 JSON 字节。内部字段 version、min_client 是三段数字字符串，channel 为 stable，issued_at 为 Unix 秒，url 为对应标签的 AvenRoute-版本-windows-x86_64.zip 官方下载地址。sha256 为已签名 AvenRoute.exe 摘要，archive_sha256 为最终 ZIP 摘要，均使用小写十六进制。新版本必须高于运行版本与随包版本。缺少清单时仅使用编译期预设，错误签名不会回退。仅在启动新内核成功后保存版本，失败恢复原选择。测试构建不含正式密钥。版本比较依赖当前选择，不提供跨用户设置回滚的硬件单调计数器。
 
 旧版已签名内核和清单在切换前保留备份。检查 ACL、PE、发布者、驱动后迁移，复验失败恢复。异常中断留下 .legacy 或 .previous 时先核实再修复。受保护目录的安装升级不能通过普通用户自行删除文件修复。
+
+
+## Windows 0.1.6 未签名测试包
+
+仅限普通权限。使用独立数据目录，禁止自动更新和系统代理，强制关闭 TUN，不分发 Wintun。此包不适用正式版的受信发布者保证，不能用于受保护目录内升级。构建时使用 build-windows.ps1 -PortableTest，另提供 0.1.9 内核路径和 SHA-256。默认构建仍要求正式签名，发布检查只接受此预发布的固定 ZIP 摘要。

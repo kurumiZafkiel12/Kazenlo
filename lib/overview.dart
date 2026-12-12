@@ -143,6 +143,11 @@ class Overview extends StatelessWidget {
           indexLabel: '01 / OPERATE',
           detail: '管理内核、当前配置与本地代理入口。',
         ),
+        if (model.portableTest)
+          const Notice(
+            title: '未签名测试版 · 手动代理',
+            message: '启动后将下方监听地址填入浏览器或应用的代理设置。此版不修改系统代理，不启用 TUN 或内核更新。',
+          ),
         SizedBox(height: compact ? 10 : 18),
         Panel(
           child: Padding(

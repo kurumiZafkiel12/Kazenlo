@@ -16,7 +16,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 #endif
   if (!prepare_trusted_runtime()) {
+#ifdef KAZENLO_PORTABLE_TEST
+    MessageBoxW(nullptr, L"请以普通权限启动未签名测试版，并检查解压后的文件是否完整。", L"Kazenlo", MB_ICONERROR);
+#else
     MessageBoxW(nullptr, L"文件被修改或来源不可信，请检查签名和安装位置。", L"Kazenlo", MB_ICONERROR);
+#endif
     return EXIT_FAILURE;
   }
   // Attach to console when present (e.g., 'flutter run') or create a
@@ -40,7 +44,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1160, 760);
-#ifdef KAZENLO_DEV_TRUST
+#ifdef KAZENLO_PORTABLE_TEST
+  const wchar_t* title = L"Kazenlo 0.1.6 · 未签名测试版";
+#elif defined(KAZENLO_DEV_TRUST)
   const wchar_t* title = L"Kazenlo · DEV TRUST — 未校验来源";
 #else
   const wchar_t* title = L"Kazenlo";

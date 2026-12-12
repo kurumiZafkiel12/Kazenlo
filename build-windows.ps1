@@ -4,6 +4,7 @@ param(
   [string]$CoreSha256,
   [string]$SigningThumbprint,
   [hashtable]$ApprovedUpdates = @{},
+  [switch]$PortableTest,
   [switch]$DevTrust,
   [switch]$MigrationDebug,
   [string]$UpdatePublicKey,
@@ -15,11 +16,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($CoreExecutable) { $CoreExecutable = (Resolve-Path -LiteralPath $CoreExecutable).Path }
+if ($PortableTest -and ($DevTrust -or $MigrationDebug -or $TestSigning -or $SigningThumbprint -or $ApprovedUpdates.Count)) {throw 'Portable test requires a separate unsigned build'}
+$oldPortable=$env:KAZENLO_PORTABLE_TEST
+$env:KAZENLO_PORTABLE_TEST=if($PortableTest){'ON'}else{'OFF'}
 $oldDev = $env:KAZENLO_BUILD_DEV_TRUST
 $env:KAZENLO_BUILD_DEV_TRUST = if ($DevTrust) { 'ON' } else { 'OFF' }
 Push-Location $PSScriptRoot
 try {
-  $coreVersion = '0.1.8'
+  $coreVersion = '0.1.9'
   if (!$CoreExecutable -or $CoreSha256 -notmatch '^[a-fA-F0-9]{64}$') {
     throw "Provide the Windows x64 AvenRoute $coreVersion candidate via -CoreExecutable and -CoreSha256."
   }
@@ -55,7 +59,7 @@ try {
   $env:KAZENLO_VS = & $vswhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -property installationPath
   if (!$env:KAZENLO_VS) { throw '缺少 Visual Studio C++ x64 工具链。' }
   if ($UpdatePublicKey -and [Convert]::FromBase64String($UpdatePublicKey).Length -ne 32) { throw 'Expected raw Ed25519 public key in base64' }
-  if (!$UpdatePublicKey -and !$DevTrust -and !$TestSigning) {throw 'Production requires -UpdatePublicKey'}
+  if (!$PortableTest -and !$UpdatePublicKey -and !$DevTrust -and !$TestSigning) {throw 'Production requires -UpdatePublicKey'}
   $env:KAZENLO_UPDATE_KEY=$UpdatePublicKey
   $env:KAZENLO_APPROVED = ($ApprovedUpdates.GetEnumerator() | ForEach-Object {
     if ($_.Key -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or [version]$_.Key -le [version]$coreVersion -or $_.Value -notmatch '^[0-9a-fA-F]{64}$') {
@@ -79,6 +83,26 @@ try {
     return
   }
   if ($env:KAZENLO_BUILD_DEV_TRUST -ne 'OFF') {throw 'Release requires dev trust OFF'}
+  if ($PortableTest) {
+    $native = 'native/target/x86_64-pc-windows-msvc/release/kazenlo_native.dll'
+    $pins = [ordered]@{
+      Core = (Get-FileHash 'vendor/AvenRoute.exe').Hash
+      Native = (Get-FileHash $native).Hash
+    }
+    @{version=$coreVersion; architecture='x64'; portableTest=$true; files=@{
+      'AvenRoute.exe'=$pins.Core; 'kazenlo_native.dll'=$pins.Native
+    }} | ConvertTo-Json | Set-Content 'vendor/kernel-manifest.json' -Encoding ascii
+    $pins.Manifest = (Get-FileHash 'vendor/kernel-manifest.json').Hash
+    $pins.GetEnumerator() | ForEach-Object {
+      'constexpr wchar_t k' + $_.Key + '[] = L"' + $_.Value + '";'
+    } | Set-Content 'windows/runner/trust_pins.h' -Encoding ascii
+    $flags = if ($Offline) { @('--offline') } else { @() }
+    & $Flutter --no-version-check pub get @flags
+    if ($LASTEXITCODE) {throw 'Portable dependencies failed'}
+    & $Flutter --no-version-check build windows --release --no-pub
+    if ($LASTEXITCODE) {throw 'Portable build failed'}
+    return
+  }
   $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningThumbprint"
   if (!$cert.HasPrivateKey) { throw 'Supply a code signing certificate thumbprint.' }
   function Sign-KazenloBinary([string]$File) {
@@ -139,6 +163,7 @@ try {
     Write-Warning 'Local test signing only. Do not publish.'
   }
 } finally {
+  $env:KAZENLO_PORTABLE_TEST=$oldPortable
   $env:KAZENLO_BUILD_DEV_TRUST = $oldDev
   Pop-Location
 }

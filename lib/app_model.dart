@@ -40,7 +40,7 @@ class AppModel extends ChangeNotifier {
 
   static const baseline = '0.1.1';
   static const linuxBaseline = '0.1.4';
-  static const windowsBaseline = '0.1.8';
+  static const windowsBaseline = '0.1.9';
   static String get bundledVersion => Platform.isLinux
       ? linuxBaseline
       : Platform.isWindows
@@ -124,11 +124,11 @@ class AppModel extends ChangeNotifier {
   bool get unapplied => draft != applied;
   bool get running => core.phase == CorePhase.running;
   bool get supportsSystemProxy =>
-      (Platform.isWindows && !accountChanged) ||
+      (Platform.isWindows && !portableTest && !accountChanged) ||
       Platform.isAndroid ||
       _linuxProxyAvailable;
-  bool get supportsTun => Platform.isWindows;
-  bool get supportsCoreUpdates => Platform.isWindows && !development;
+  bool get supportsTun => Platform.isWindows && !portableTest;
+  bool get supportsCoreUpdates => Platform.isWindows && !development && !portableTest;
   String? get manualHttpProxy => running ? core.systemProxyAddress : null;
   String? get manualSocksProxy =>
       running ? CoreProcess.localAddress(core.mixed ?? core.socks) : null;
@@ -201,6 +201,7 @@ class AppModel extends ChangeNotifier {
   bool dropReady = true;
   bool accountChanged = false;
   bool development = false;
+  bool portableTest = false;
   String? _protectedBin;
   bool staleRoutes = false;
   String? routeWarning;
@@ -262,6 +263,7 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> recoverTun() => _operation(() async {
+    if (portableTest) throw const FormatException('未签名测试版不支持 TUN。');
     final dir = await verifyKernel();
     final result = await Process.run(p.join(dir, 'AvenRoute.exe'), [
       '--recover-tun',
@@ -301,7 +303,9 @@ class AppModel extends ChangeNotifier {
   }) async {
     final windowsHost = Platform.isWindows && bundledDirectory == null;
     final dev = windowsHost && windowsDevelopment();
-    final secure = windowsHost && !dev;
+    final testBuild = windowsHost && windowsPortableTest();
+    final secure = windowsHost && !dev && !testBuild;
+    if (testBuild) await verifyKernel();
     final protectedBin = secure ? await verifyKernel() : null;
     final native = NativeCore(bundledDirectory: bundledDirectory);
     final jobError = native.installJob();
@@ -314,7 +318,9 @@ class AppModel extends ChangeNotifier {
       data = profileDirectory ?? Directory(paths['filesDir']!);
     } else {
       bin = bundledDirectory ?? p.dirname(Platform.resolvedExecutable);
-      final override = dev
+      final override = testBuild
+          ? p.join(Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path, 'Kazenlo-Test')
+          : dev
           ? p.join(bin, 'dev-profile')
           : Platform.environment['KAZENLO_DATA_DIR'];
       final portable = File(p.join(bin, 'portable.enabled')).existsSync();
@@ -354,7 +360,12 @@ class AppModel extends ChangeNotifier {
           ? await tomlFile.readAsString()
           : 'socks5 = "127.0.0.1:1080"\nhttp_connect = "127.0.0.1:8080"\ndefault_action = "direct"\n',
     );
-    const exampleYaml = Profile(
+    final exampleYaml = testBuild
+        ? const Profile(
+            'default.yaml',
+            'mixed-port: 17890\nallow-lan: false\nmode: rule\nexternal-controller: 127.0.0.1:0\nrules:\n  - MATCH,DIRECT\n',
+          )
+        : const Profile(
       'default.yaml',
       'mixed-port: 7890\nallow-lan: false\nmode: rule\nexternal-controller: 127.0.0.1:9090\nrules:\n  - MATCH,DIRECT\n',
     );
@@ -380,6 +391,8 @@ class AppModel extends ChangeNotifier {
     model.dropReady = !windowsHost || windowsDropReady();
     model.accountChanged = secure && windowsAccountChanged();
     model.development = dev;
+    model.portableTest = testBuild;
+    if (testBuild) model.updateMessage = '未签名测试版仅使用随包内核。';
     if (dev) {
       model.updateMessage = '开发构建使用应用目录中的内核，已停用在线更新。';
       model._log(LogSource.system, windowsDevBanner());
@@ -453,7 +466,7 @@ class AppModel extends ChangeNotifier {
       model._initializeLinuxSystemProxy();
       return model;
     }
-    if (!Platform.isWindows || dev) return model;
+    if (!Platform.isWindows || dev || testBuild) return model;
     try {
       if (protectedBin != null &&
           await File(p.join(data.path, 'sysproxy-backup.json')).exists()) {
@@ -921,6 +934,7 @@ class AppModel extends ChangeNotifier {
   });
 
   Future<void> setTunMode(bool enable) => _operation(() async {
+    if (portableTest) throw const FormatException('未签名测试版不支持 TUN。');
     if (Platform.isLinux) {
       throw const FormatException(
         'Linux TUN 启动失败：随包内核没有 Linux TUN 后端，本版本也未安装提权 helper。'
@@ -1557,13 +1571,13 @@ class AppModel extends ChangeNotifier {
     }
     try {
       final executable = _executable(version);
-      if (_protectedBin != null) await verifyKernel();
+      if (_protectedBin != null || portableTest) await verifyKernel();
       await core.launch(
         executable,
         snapshot,
         version,
         parsed,
-        tunOverride: identical(profile, _windowsTunProfile)
+        tunOverride: portableTest ? false : identical(profile, _windowsTunProfile)
             ? _windowsTunOverride
             : null,
       );

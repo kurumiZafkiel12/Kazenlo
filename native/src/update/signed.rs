@@ -38,7 +38,7 @@ pub(super) fn verify(
     let parse = |s: &str| version(s).ok_or("版本格式无效");
     if m.version != expected
         || parse(&m.version)? <= parse(current)?
-        || parse(&m.version)? <= [0, 1, 8]
+        || parse(&m.version)? <= [0, 1, 9]
     {
         return Err("禁止内核降级或重复安装".into());
     }
@@ -67,7 +67,7 @@ fn receipt(slot: &Path) -> Option<bool> {
     if fs::metadata(&file).ok()?.len() > MAX_METADATA as u64 {
         return None;
     }
-    let m = verify(&fs::read(file).ok()?, key()?, "0.1.8", name).ok()?;
+    let m = verify(&fs::read(file).ok()?, key()?, "0.1.9", name).ok()?;
     Some(
         format!(
             "{:x}",
@@ -103,30 +103,30 @@ mod tests {
             )
             .unwrap()
         };
-        let mut m = json!({"version":"0.1.9","channel":"stable","issued_at":1700000000,"min_client":"0.1.5",
- "sha256":"a".repeat(64),"archive_sha256":"b".repeat(64),"url":format!("{DOWNLOAD}v0.1.9/AvenRoute-0.1.9-windows-x86_64.zip")});
+        let mut m = json!({"version":"0.2.0","channel":"stable","issued_at":1700000000,"min_client":"0.1.6",
+ "sha256":"a".repeat(64),"archive_sha256":"b".repeat(64),"url":format!("{DOWNLOAD}v0.2.0/AvenRoute-0.2.0-windows-x86_64.zip")});
         let good = seal(&m);
-        assert!(verify(&good, &key, "0.1.8", "0.1.9").is_ok());
-        assert!(verify(&good, &key, "0.2.0", "0.1.9").is_err());
+        assert!(verify(&good, &key, "0.1.9", "0.2.0").is_ok());
+        assert!(verify(&good, &key, "0.2.1", "0.2.0").is_err());
         for field in m.as_object().unwrap().keys() {
             let mut bad: Value = serde_json::from_slice(&good).unwrap();
             let mut altered = m.clone();
             altered[field] = json!("tampered");
             bad["payload"] = json!(STANDARD.encode(serde_json::to_vec(&altered).unwrap()));
             assert!(
-                verify(&serde_json::to_vec(&bad).unwrap(), &key, "0.1.8", "0.1.9")
+                verify(&serde_json::to_vec(&bad).unwrap(), &key, "0.1.9", "0.2.0")
                     .err()
                     .unwrap()
                     .contains("签名")
             );
         }
-        m["min_client"] = json!("0.2.0");
+        m["min_client"] = json!("0.2.1");
         assert!(
-            verify(&seal(&m), &key, "0.1.8", "0.1.9")
+            verify(&seal(&m), &key, "0.1.9", "0.2.0")
                 .err()
                 .unwrap()
                 .contains("升级")
         );
-        println!("PASS Ed25519 0.1.8 -> 0.1.9 metadata, 7 mutations, downgrade, min_client");
+        println!("PASS Ed25519 0.1.9 -> 0.2.0 metadata, 7 mutations, downgrade, min_client");
     }
 }

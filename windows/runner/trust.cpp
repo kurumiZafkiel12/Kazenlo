@@ -18,6 +18,13 @@ extern "C" __declspec(dllexport) int KazenloDevMode() {
   return 0;
 #endif
 }
+extern "C" __declspec(dllexport) int KazenloPortableTest() {
+#ifdef KAZENLO_PORTABLE_TEST
+  return 1;
+#else
+  return 0;
+#endif
+}
 bool readOnlyMode = false;
 static bool accountChanged = false;
 extern "C" __declspec(dllexport) int KazenloAccountChanged() {
@@ -44,7 +51,8 @@ bool prepare_trusted_runtime() {
 
 namespace {
 using Path = std::filesystem::path;
-Path app, kernel;
+Path app;
+
 std::wstring hex(const BYTE* bytes, DWORD size) {
   std::wstring result;
   for (DWORD i = 0; i < size; ++i) {
@@ -55,6 +63,8 @@ std::wstring hex(const BYTE* bytes, DWORD size) {
   return result;
 }
 
+#ifndef KAZENLO_PORTABLE_TEST
+Path kernel;
 bool signed_by_publisher(const Path& file) {
   WINTRUST_FILE_INFO info{};
   info.cbStruct = sizeof(info);
@@ -82,6 +92,7 @@ bool signed_by_publisher(const Path& file) {
   return valid;
 }
 
+#endif
 bool matches(const Path& path, const wchar_t* digest, bool pe = true) {
   std::ifstream input(path, std::ios::binary);
   if (!input) return false;
@@ -116,6 +127,30 @@ bool matches(const Path& path, const wchar_t* digest, bool pe = true) {
   return ok;
 }
 
+#ifdef KAZENLO_PORTABLE_TEST
+}  // namespace
+
+extern "C" __declspec(dllexport) const wchar_t* KazenloVerifyKernel() {
+  return matches(app / L"kernel-manifest.json", kManifest, false) &&
+         matches(app / L"kazenlo_native.dll", kNative) &&
+         matches(app / L"AvenRoute.exe", kCore) ? app.c_str() : nullptr;
+}
+
+bool prepare_trusted_runtime() {
+  HANDLE token;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+  TOKEN_ELEVATION elevation{};
+  DWORD length = 0;
+  BOOL ok = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &length);
+  CloseHandle(token);
+  if (!ok || elevation.TokenIsElevated) return false;
+  wchar_t path[32768];
+  DWORD size = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+  if (!size || size == ARRAYSIZE(path)) return false;
+  app = Path(path).parent_path();
+  return KazenloVerifyKernel() != nullptr;
+}
+#else
 bool trusted_sid(PSID sid) {
   if (IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) return true;
   LPWSTR text = nullptr;
@@ -364,5 +399,7 @@ bool prepare_trusted_runtime() {
   }
   return KazenloVerifyKernel() != nullptr;
 }
+
+#endif
 
 #endif
