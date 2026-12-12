@@ -32,14 +32,15 @@ jobs:
           done
           exit 1
       - name: Verify every release asset and body
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' || github.ref_type == 'branch'
         run: |
           set -eu
-          mkdir dist
-          gh release download "$TAG" -D dist
-          gh release view "$TAG" --json body --jq .body > description
-          cd dist
+          temp=$(mktemp -d)
+          gh release download "$TAG" -D "$temp/assets"
+          gh release view "$TAG" --json body --jq .body > "$temp/description"
+          cd "$temp/assets"
           test -s SHA256SUMS.txt
+          sed -i 's/\r$//' SHA256SUMS.txt
           sha256sum --strict -c SHA256SUMS.txt
           for asset in *; do
             if [ "$asset" != SHA256SUMS.txt ]; then
