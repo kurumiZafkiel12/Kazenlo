@@ -1,0 +1,179 @@
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <shlobj.h>
+#include <softpub.h>
+#include <wintrust.h>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include "trust_pins.h"
+
+namespace {
+using Path = std::filesystem::path;
+Path app, kernel;
+std::wstring hex(const BYTE* bytes, DWORD size) {
+  std::wstring result;
+  for (DWORD i = 0; i < size; ++i) {
+    constexpr wchar_t digits[] = L"0123456789ABCDEF";
+    result += digits[bytes[i] >> 4];
+    result += digits[bytes[i] & 15];
+  }
+  return result;
+}
+
+bool signed_by_publisher(const Path& file) {
+  WINTRUST_FILE_INFO info{};
+  info.cbStruct = sizeof(info);
+  info.pcwszFilePath = file.c_str();
+  WINTRUST_DATA data{};
+  data.cbStruct = sizeof(data);
+  data.dwUIChoice = WTD_UI_NONE;
+  data.dwUnionChoice = WTD_CHOICE_FILE;
+  data.pFile = &info;
+  data.dwStateAction = WTD_STATEACTION_VERIFY;
+  GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  bool valid = false;
+  if (WinVerifyTrust(nullptr, &policy, &data) == ERROR_SUCCESS) {
+    auto provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+    auto signer = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : nullptr;
+    if (signer && signer->csCertChain) {
+      BYTE hash[32];
+      DWORD length = sizeof(hash);
+      valid = CertGetCertificateContextProperty(signer->pasCertChain[0].pCert,
+          CERT_SHA256_HASH_PROP_ID, hash, &length) && hex(hash, length) == kPublisher;
+    }
+  }
+  data.dwStateAction = WTD_STATEACTION_CLOSE;
+  WinVerifyTrust(nullptr, &policy, &data);
+  return valid;
+}
+
+bool matches(const Path& path, const wchar_t* digest, bool pe = true) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) return false;
+  if (pe) {
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 nt{};
+    input.read(reinterpret_cast<char*>(&dos), sizeof(dos));
+    if (!input || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0) return false;
+    input.seekg(dos.e_lfanew);
+    input.read(reinterpret_cast<char*>(&nt), sizeof(nt));
+    if (!input || nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+    input.seekg(0);
+  }
+  HCRYPTPROV provider{};
+  HCRYPTHASH hash{};
+  if (!CryptAcquireContextW(&provider, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return false;
+  bool ok = CryptCreateHash(provider, CALG_SHA_256, 0, 0, &hash) != FALSE;
+  BYTE buffer[16384];
+  while (ok && input) {
+    input.read(reinterpret_cast<char*>(buffer), sizeof(buffer));
+    ok = CryptHashData(hash, buffer, static_cast<DWORD>(input.gcount()), 0) != FALSE;
+  }
+  BYTE result[32];
+  DWORD length = sizeof(result);
+  ok = ok && input.eof() && CryptGetHashParam(hash, HP_HASHVAL, result, &length, 0)
+      && hex(result, length) == digest;
+  if (hash) CryptDestroyHash(hash);
+  CryptReleaseContext(provider, 0);
+  return ok;
+}
+
+bool trusted_sid(PSID sid) {
+  if (IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) return true;
+  LPWSTR text = nullptr;
+  if (!ConvertSidToStringSidW(sid, &text)) return false;
+  bool installer = std::wstring(text) == L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+  LocalFree(text);
+  return installer;
+}
+
+bool protected_path(const Path& path) {
+  if (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) return false;
+  PSID owner = nullptr;
+  PACL acl = nullptr;
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT,
+      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr,
+      &acl, nullptr, &descriptor) != ERROR_SUCCESS) return false;
+  bool safe = owner && trusted_sid(owner) && acl;
+  for (DWORD i = 0; safe && i < acl->AceCount; ++i) {
+    void* raw = nullptr;
+    if (!GetAce(acl, i, &raw)) { safe = false; break; }
+    auto entry = static_cast<ACCESS_ALLOWED_ACE*>(raw);
+    if (entry->Header.AceFlags & INHERIT_ONLY_ACE) continue;
+    if (entry->Header.AceType == ACCESS_DENIED_ACE_TYPE) continue;
+    if (entry->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) { safe = false; break; }
+    constexpr DWORD write = DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL |
+        GENERIC_WRITE | FILE_DELETE_CHILD | FILE_WRITE_DATA | FILE_APPEND_DATA |
+        FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA;
+    if ((entry->Mask & write) && !trusted_sid(&entry->SidStart)) safe = false;
+  }
+  LocalFree(descriptor);
+  return safe;
+}
+
+bool ensure_directory(const Path& dir) {
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      L"O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)",
+      SDDL_REVISION_1, &sd, nullptr)) return false;
+  SECURITY_ATTRIBUTES attr{sizeof(SECURITY_ATTRIBUTES), sd, FALSE};
+  bool created = CreateDirectoryW(dir.c_str(), &attr) || GetLastError() == ERROR_ALREADY_EXISTS;
+  LocalFree(sd);
+  return created && protected_path(dir);
+}
+
+bool verify(const Path& dir) {
+  auto exe = dir / L"avenroute.exe";
+  auto dll = dir / L"wintun.dll";
+  return protected_path(dir) && protected_path(exe) && protected_path(dll) &&
+      matches(exe, kCore) && matches(dll, kDriver) && signed_by_publisher(exe);
+}
+
+bool check_app() {
+  auto native = app / L"kazenlo_native.dll";
+  return protected_path(app) && protected_path(native) &&
+      matches(app / L"kernel-manifest.json", kManifest, false) &&
+      matches(native, kNative) && signed_by_publisher(native) &&
+      signed_by_publisher(app / L"Kazenlo.exe");
+}
+}  // namespace
+
+extern "C" __declspec(dllexport) const wchar_t* KazenloVerifyKernel() {
+  return check_app() && protected_path(kernel.parent_path()) && verify(kernel)
+      ? kernel.c_str() : nullptr;
+}
+
+bool prepare_trusted_runtime() {
+  wchar_t path[32768];
+  DWORD size = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+  if (!size || size == ARRAYSIZE(path)) return false;
+  app = Path(path).parent_path();
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, path))) return false;
+  if (app.parent_path() != Path(path) || !protected_path(app)) {
+    MessageBoxW(nullptr, L"请将完整目录移到 Program Files 下的受保护目录，或使用安装包。用户可写目录无法安全提权。",
+                L"Kazenlo", MB_ICONWARNING);
+    return false;
+  }
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, path))) return false;
+  kernel = Path(path) / L"Kazenlo" / L"bin";
+  if (!check_app() || !verify(app)) return false;
+  std::error_code ec;
+  bool installed = std::filesystem::exists(kernel, ec);
+  if (ec || (installed && (!protected_path(kernel.parent_path()) || !verify(kernel)))) return false;
+  if (!IsUserAnAdmin()) {
+    ShellExecuteW(nullptr, L"runas", (app / L"Kazenlo.exe").c_str(), nullptr, app.c_str(), SW_SHOW);
+    ExitProcess(0);
+  }
+  if (!installed) {
+    if (!ensure_directory(kernel.parent_path()) || !ensure_directory(kernel)) return false;
+    for (auto file : {L"avenroute.exe", L"wintun.dll"}) {
+      if (!CopyFileW((app / file).c_str(), (kernel / file).c_str(), TRUE)) return false;
+    }
+  }
+  return KazenloVerifyKernel() != nullptr;
+}

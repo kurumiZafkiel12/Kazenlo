@@ -56,3 +56,6 @@ app.*.map.json
 /vendor/AvenRoute-0.1.4-windows-x86_64.zip
 /vendor/wintun-0.14.1.zip
 /vendor/wintun/
+
+/windows/runner/trust_pins.h
+/vendor/kernel-manifest.json

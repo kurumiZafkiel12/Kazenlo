@@ -5,8 +5,14 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+bool prepare_trusted_runtime();
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  if (!prepare_trusted_runtime()) {
+    MessageBoxW(nullptr, L"文件被修改或来源不可信，请检查签名和安装位置。", L"Kazenlo", MB_ICONERROR);
+    return EXIT_FAILURE;
+  }
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {

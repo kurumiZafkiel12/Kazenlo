@@ -2,6 +2,7 @@ param(
   [string]$Flutter = 'flutter',
   [string]$CoreExecutable,
   [string]$CoreSha256,
+  [string]$SigningThumbprint,
   [switch]$Offline
 )
 
@@ -40,11 +41,35 @@ try {
   & cmd.exe /d /c $cmd
   if ($LASTEXITCODE -ne 0) { throw "Rust 构建失败（$LASTEXITCODE）。" }
 
+  $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningThumbprint"
+  if (!$cert.HasPrivateKey) { throw 'Supply a code signing certificate thumbprint.' }
+  function Sign-KazenloBinary([string]$File) {
+    $result = Set-AuthenticodeSignature -FilePath $File -Certificate $cert -HashAlgorithm SHA256
+    if ($result.SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw "Signing failed: $File" }
+  }
+  $native = 'native/target/x86_64-pc-windows-msvc/release/kazenlo_native.dll'
+  Sign-KazenloBinary $native
+  Sign-KazenloBinary 'vendor/avenroute.exe'
+  $pins = [ordered]@{
+    Publisher = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($cert.RawData)).Replace('-', '')
+    Core = (Get-FileHash 'vendor/avenroute.exe').Hash
+    Driver = (Get-FileHash 'vendor/wintun/bin/amd64/wintun.dll').Hash
+    Native = (Get-FileHash $native).Hash
+  }
+  @{version=$coreVersion; architecture='x64'; files=@{
+    'avenroute.exe'=$pins.Core; 'wintun.dll'=$pins.Driver; 'kazenlo_native.dll'=$pins.Native
+  }} | ConvertTo-Json | Set-Content 'vendor/kernel-manifest.json' -Encoding ascii
+  $pins.Manifest = (Get-FileHash 'vendor/kernel-manifest.json').Hash
+  $pins.GetEnumerator() | ForEach-Object {
+    'constexpr wchar_t k' + $_.Key + '[] = L"' + $_.Value + '";'
+  } | Set-Content 'windows/runner/trust_pins.h' -Encoding ascii
+
   $pubFlags = if ($Offline) { @('--offline') } else { @() }
   & $Flutter --no-version-check pub get @pubFlags
   if ($LASTEXITCODE -ne 0) { throw "Flutter 依赖准备失败（$LASTEXITCODE）。" }
   & $Flutter --no-version-check build windows --release --no-pub
   if ($LASTEXITCODE -ne 0) { throw "Flutter Windows 构建失败（$LASTEXITCODE）。" }
+  Sign-KazenloBinary 'build/windows/x64/runner/Release/Kazenlo.exe'
 } finally {
   Pop-Location
 }
