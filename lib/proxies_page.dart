@@ -329,6 +329,11 @@ class _NodeCard extends StatelessWidget {
   static String _shortError(String? err) {
     if (err == null || err.isEmpty) return '失败';
     final lower = err.toLowerCase();
+    final timedOut = lower.contains('timeout') || lower.contains('timed out');
+    if (lower.startsWith('resolving')) return timedOut ? '解析超时' : '解析失败';
+    if (lower.startsWith('connecting')) return timedOut ? '连接超时' : '连接失败';
+    if (lower.startsWith('tls handshake')) return timedOut ? '握手超时' : '握手失败';
+    if (lower.startsWith('anytls auth')) return timedOut ? '认证超时' : '认证失败';
     if (lower.contains('timeout') || lower.contains('timed out')) {
       if (lower.contains('opening proxy connection')) return '连接超时';
       if (lower.contains('negotiating tls')) return '目标握手超时';

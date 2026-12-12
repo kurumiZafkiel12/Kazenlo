@@ -931,7 +931,7 @@ class AppModel extends ChangeNotifier {
       final targets = group.all.where((m) => m != 'REJECT').toList();
       var okCount = 0;
       var failCount = 0;
-      const batchSize = 6;
+      const batchSize = 12;
       for (var i = 0; i < targets.length; i += batchSize) {
         final slice = targets.sublist(
           i,
