@@ -127,9 +127,25 @@ bool ensure_directory(const Path& dir) {
   return created && protected_path(dir);
 }
 
+bool exact_name(const Path& dir, const wchar_t* expected) {
+  std::error_code ec;
+  std::filesystem::directory_iterator it(dir, ec), end;
+  int matches_found = 0;
+  for (; !ec && it != end; it.increment(ec)) {
+    auto actual = it->path().filename().wstring();
+    if (_wcsicmp(actual.c_str(), expected) == 0) {
+      if (actual != expected) return false;
+      ++matches_found;
+    }
+  }
+  return !ec && matches_found == 1;
+}
+
 bool verify(const Path& dir, const wchar_t* digest = kCore) {
-  auto exe = dir / L"avenroute.exe";
+  auto exe = dir / L"AvenRoute.exe";
   auto dll = dir / L"wintun.dll";
+  if (!exact_name(dir, L"AvenRoute.exe")) return false;
+  fwprintf(stderr, L"[trust] verifying %ls\n", exe.c_str());
   return protected_path(dir) && protected_path(exe) && protected_path(dll) &&
       matches(exe, digest) && matches(dll, kDriver) && signed_by_publisher(exe);
 }
@@ -144,7 +160,8 @@ bool check_app() {
 }  // namespace
 
 extern "C" __declspec(dllexport) const wchar_t* KazenloVerifyKernel() {
-  return check_app() && protected_path(kernel.parent_path()) && verify(kernel)
+  return check_app() && protected_path(kernel.parent_path()) &&
+      matches(kernel.parent_path() / L"kernel-manifest.json", kManifest, false) && verify(kernel)
       ? kernel.c_str() : nullptr;
 }
 
@@ -187,7 +204,7 @@ bool prepare_trusted_runtime() {
   if (app.parent_path() != Path(path) || !protected_path(app)) {
     const bool signed_files = signed_by_publisher(app / L"Kazenlo.exe") &&
         signed_by_publisher(app / L"kazenlo_native.dll") &&
-        signed_by_publisher(app / L"avenroute.exe");
+        signed_by_publisher(app / L"AvenRoute.exe");
     if (!signed_files) {
       MessageBoxW(nullptr, L"文件被修改或来源不可信。请使用受信任的安装包并移到 Program Files。用户可写目录无法安全提权。",
                   L"Kazenlo", MB_ICONWARNING);
@@ -208,16 +225,43 @@ bool prepare_trusted_runtime() {
   }
   if (ec) return false;
   bool installed = std::filesystem::exists(kernel, ec);
-  if (ec || (installed && (!protected_path(kernel.parent_path()) || !verify(kernel)))) return false;
+  if (ec || (installed && (!protected_path(kernel.parent_path()) || !protected_path(kernel)))) return false;
+  const bool legacy = installed && exact_name(kernel, L"avenroute.exe");
+  const auto old = kernel / L"avenroute.exe";
+  const auto backup = kernel / L"avenroute.exe.legacy";
+  const auto manifest = kernel.parent_path() / L"kernel-manifest.json";
+  if (installed && (std::filesystem::exists(backup, ec) || ec)) return false;
+  if (legacy) {
+    // Never execute an old image. Require trusted ownership and publisher before UAC.
+    if (!protected_path(old) || !signed_by_publisher(old) ||
+        !protected_path(kernel / L"wintun.dll") || !matches(kernel / L"wintun.dll", kDriver)) return false;
+  } else if (installed && (!verify(kernel) || !protected_path(manifest) ||
+             !matches(manifest, kManifest, false))) return false;
   if (!IsUserAnAdmin()) {
     ShellExecuteW(nullptr, L"runas", (app / L"Kazenlo.exe").c_str(), nullptr, app.c_str(), SW_SHOW);
     ExitProcess(0);
   }
   if (!installed) {
     if (!ensure_directory(kernel.parent_path()) || !ensure_directory(kernel)) return false;
-    for (auto file : {L"avenroute.exe", L"wintun.dll"}) {
+    for (auto file : {L"AvenRoute.exe", L"wintun.dll"}) {
       if (!CopyFileW((app / file).c_str(), (kernel / file).c_str(), TRUE)) return false;
     }
+  }
+  if (legacy && !MoveFileW(old.c_str(), backup.c_str())) return false;
+  if (!installed || legacy) {
+    auto current = kernel / L"AvenRoute.exe";
+    bool copied = !legacy || CopyFileW((app / L"AvenRoute.exe").c_str(), current.c_str(), TRUE);
+    if (!copied || !verify(kernel) ||
+        !CopyFileW((app / L"kernel-manifest.json").c_str(), manifest.c_str(), TRUE) ||
+        !protected_path(manifest) || !matches(manifest, kManifest, false)) {
+      if (legacy) {
+        if (copied) DeleteFileW(current.c_str());
+        MoveFileW(backup.c_str(), old.c_str());
+      }
+      MessageBoxW(nullptr,L"内核迁移失败，请检查受保护目录并修复安装。",L"Kazenlo",MB_ICONERROR);
+      return false;
+    }
+    if (legacy && !DeleteFileW(backup.c_str())) return false;
   }
   return KazenloVerifyKernel() != nullptr;
 }

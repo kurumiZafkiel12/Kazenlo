@@ -1,6 +1,6 @@
 ; Kazenlo Windows x64 Installer Script (Inno Setup 6)
 #define MyAppName "Kazenlo"
-#define MyAppVersion "0.1.3"
+#define MyAppVersion "0.1.4"
 #define MyAppPublisher "kurumiZafkiel12"
 #define MyAppURL "https://github.com/kurumiZafkiel12/Kazenlo"
 #define MyAppExeName "Kazenlo.exe"
@@ -42,6 +42,9 @@ english.UninstallApp=Uninstall %1
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[InstallDelete]
+Type: files; Name: "{app}\AvenRoute.exe"
 
 [Files]
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

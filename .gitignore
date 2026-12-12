@@ -49,7 +49,7 @@ app.*.map.json
 
 # Windows native build products
 /native/target/
-/vendor/avenroute.exe
+/vendor/AvenRoute.exe
 /vendor/README.md
 /vendor/CHANGELOG.md
 

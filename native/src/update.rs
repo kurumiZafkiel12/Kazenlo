@@ -66,7 +66,19 @@ fn candidate_filenames(latest: &str) -> [String; 4] {
     ]
 }
 
+fn core_digest(manifest: &Value) -> Option<&str> {
+    let files = manifest.get("files")?;
+    files.get("AvenRoute.exe").or_else(|| files.get("avenroute.exe"))?
+        .as_str().filter(|s| valid_digest(s))
+}
+
 fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
+    let manifest: Value = serde_json::from_slice(&fs::read(request.directory.parent()
+        .ok_or("缺少内核目录")?.join("kernel-manifest.json"))?)?;
+    let digest = core_digest(&manifest).ok_or("内核清单缺少可执行文件摘要")?;
+    if !format!("{:x}", Sha256::digest(fs::read(request.directory.join("AvenRoute.exe"))?)).eq_ignore_ascii_case(digest) {
+        return Err("受保护的内核摘要不符。".into());
+    }
     let release = http::get(RELEASE, true, MAX_METADATA)
         .and_then(http::Response::ok)
         .ok()
@@ -185,20 +197,29 @@ fn stage_verified(
     if !is_x64_pe(&bytes) {
         return Err("发布包中的内核不是 Windows x64 可执行文件。".into());
     }
-    let path = slot.join("avenroute.exe");
+    let path = slot.join("AvenRoute.exe");
     let temporary = slot.join(format!("download-{}.tmp", std::process::id()));
     {
         let mut file = fs::File::create(&temporary)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
+    let legacy = fs::read_dir(&slot)?.collect::<Result<Vec<_>, _>>()?.into_iter()
+        .find(|f| f.file_name() == "avenroute.exe");
+    let backup = slot.join("AvenRoute.exe.legacy");
+    if let Some(old) = &legacy {
+        if backup.exists() { return Err("内核迁移尚未完成。".into()); }
+        fs::rename(old.path(), &backup)?;
+    }
     if let Err(error) = fs::rename(&temporary, &path) {
+        if let Some(old) = &legacy { fs::rename(&backup, old.path())?; }
         let _ = fs::remove_file(&temporary);
         return Err(error.into());
     }
-    if fs::read(&path)? != bytes {
+    if !fs::read_dir(&slot)?.any(|entry|entry.is_ok_and(|e|e.file_name()=="AvenRoute.exe")) || fs::read(&path)? != bytes {
         return Err("落盘内核校验失败。".into());
     }
+    if legacy.is_some() { fs::remove_file(backup)?; }
     Ok(json!({"version": latest, "available": true, "path": path}))
 }
 
@@ -249,6 +270,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_legacy_manifest_and_prefers_current_key() {
+        let mut value=json!({"files":{"avenroute.exe":"a".repeat(64)}});
+        assert_eq!(core_digest(&value).unwrap(),"a".repeat(64));
+        value["files"]["AvenRoute.exe"]=json!("b".repeat(64));
+        assert_eq!(core_digest(&value).unwrap(),"b".repeat(64));
+    }
+
+    #[test]
     fn recognizes_only_numeric_release_versions() {
         assert_eq!(version("0.1.2"), Some([0, 1, 2]));
         assert_eq!(version("0.1.2-rc"), None);
@@ -271,7 +300,7 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         assert!(stage_verified(archive.clone(), size, &format!("{:x}", Sha256::digest(&archive)),
             &directory, "0.1.4", "invalid").is_err());
-        assert!(!directory.join("0.1.4/avenroute.exe").exists());
+        assert!(!directory.join("0.1.4/AvenRoute.exe").exists());
         for _ in 0..2 {
             let staged = stage_verified(
                 archive.clone(),
@@ -284,6 +313,8 @@ mod tests {
             .unwrap();
             let path = staged["path"].as_str().unwrap();
             assert!(is_x64_pe(&fs::read(path).unwrap()));
+            assert!(fs::read_dir(directory.join("0.1.4")).unwrap()
+                .any(|entry|entry.unwrap().file_name()=="AvenRoute.exe"));
         }
         fs::remove_dir_all(directory).unwrap();
     }

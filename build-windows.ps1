@@ -12,7 +12,7 @@ $ProgressPreference = 'SilentlyContinue'
 if ($CoreExecutable) { $CoreExecutable = (Resolve-Path -LiteralPath $CoreExecutable).Path }
 Push-Location $PSScriptRoot
 try {
-  $coreVersion = '0.1.6'
+  $coreVersion = '0.1.7'
   if (!$CoreExecutable -or $CoreSha256 -notmatch '^[a-fA-F0-9]{64}$') {
     throw "Provide the Windows x64 AvenRoute $coreVersion candidate via -CoreExecutable and -CoreSha256."
   }
@@ -24,7 +24,17 @@ try {
     throw "Expected AvenRoute $coreVersion."
   }
   New-Item -ItemType Directory -Force vendor | Out-Null
-  Copy-Item -LiteralPath $CoreExecutable -Destination 'vendor/avenroute.exe' -Force
+  foreach ($folder in 'vendor','build/windows/x64/runner/Release','build/windows/x64/runner/Debug') {
+    if (!(Test-Path $folder)) {continue}
+    $old = @(Get-ChildItem -LiteralPath $folder -File | Where-Object Name -ieq 'AvenRoute.exe')
+    if ($old.Count -gt 1) {throw "Conflicting kernel names in $folder"}
+    if ($old.Count -eq 1 -and $old[0].Name -cne 'AvenRoute.exe') {
+      $tempName = [guid]::NewGuid().ToString()+'.legacy'
+      Rename-Item -LiteralPath $old[0].FullName -NewName $tempName
+      Rename-Item -LiteralPath (Join-Path $folder $tempName) -NewName 'AvenRoute.exe'
+    }
+  }
+  Copy-Item -LiteralPath $CoreExecutable -Destination 'vendor/AvenRoute.exe' -Force
   $driver = Join-Path $PSScriptRoot 'vendor/wintun-0.14.1.zip'
   if (!(Test-Path -LiteralPath $driver)) {
     Invoke-WebRequest 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile $driver
@@ -56,15 +66,15 @@ try {
   }
   $native = 'native/target/x86_64-pc-windows-msvc/release/kazenlo_native.dll'
   Sign-KazenloBinary $native
-  Sign-KazenloBinary 'vendor/avenroute.exe'
+  Sign-KazenloBinary 'vendor/AvenRoute.exe'
   $pins = [ordered]@{
     Publisher = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($cert.RawData)).Replace('-', '')
-    Core = (Get-FileHash 'vendor/avenroute.exe').Hash
+    Core = (Get-FileHash 'vendor/AvenRoute.exe').Hash
     Driver = (Get-FileHash 'vendor/wintun/bin/amd64/wintun.dll').Hash
     Native = (Get-FileHash $native).Hash
   }
   @{version=$coreVersion; architecture='x64'; updates=$ApprovedUpdates; files=@{
-    'avenroute.exe'=$pins.Core; 'wintun.dll'=$pins.Driver; 'kazenlo_native.dll'=$pins.Native
+    'AvenRoute.exe'=$pins.Core; 'wintun.dll'=$pins.Driver; 'kazenlo_native.dll'=$pins.Native
   }} | ConvertTo-Json | Set-Content 'vendor/kernel-manifest.json' -Encoding ascii
   $pins.Manifest = (Get-FileHash 'vendor/kernel-manifest.json').Hash
   $pins.GetEnumerator() | ForEach-Object {
@@ -85,6 +95,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Flutter 依赖准备失败（$LASTEXITCODE）。" }
   & $Flutter --no-version-check build windows --release --no-pub
   if ($LASTEXITCODE -ne 0) { throw "Flutter Windows 构建失败（$LASTEXITCODE）。" }
+  $entries = @(Get-ChildItem 'build/windows/x64/runner/Release' -Name | Where-Object { $_ -ieq 'AvenRoute.exe' })
+  if ($entries.Count -ne 1 -or $entries[0] -cne 'AvenRoute.exe') { throw 'Expected exactly AvenRoute.exe' }
   Sign-KazenloBinary 'build/windows/x64/runner/Release/Kazenlo.exe'
 } finally {
   Pop-Location

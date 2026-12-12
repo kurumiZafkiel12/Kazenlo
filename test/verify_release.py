@@ -18,7 +18,7 @@ def detect_baseline_version() -> str:
 
 
 if len(sys.argv) < 3:
-    print("Usage: verify_release.py <kazenlo_native.dll> <reference_avenroute.exe> [expected_version]")
+    print("Usage: verify_release.py <kazenlo_native.dll> <reference_AvenRoute.exe> [expected_version]")
     sys.exit(2)
 
 dll, reference = map(lambda item: Path(item).resolve(), sys.argv[1:3])

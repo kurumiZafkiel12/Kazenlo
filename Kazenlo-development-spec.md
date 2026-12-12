@@ -1,6 +1,6 @@
 # Kazenlo Desktop 首版开发规格
 
-用 Flutter 实现 Kazenlo Windows x64 桌面客户端。检查现有项目结构后完成实现、真实 Windows 窗口验收和便携打包。内核以 [AvenRoute v0.0.1](https://github.com/kurumiZafkiel12/avenroute/releases/tag/v0.0.1) 为基线，可执行文件名为 avenroute.exe。单一 Rust 内核执行全部代理转发和分流。Flutter 管理界面、配置编辑和进程操作。能由 Rust 承担的非界面逻辑优先使用 Rust，包括配置校验、Windows 子进程生命周期保护和更新检验。
+用 Flutter 实现 Kazenlo Windows x64 桌面客户端。检查现有项目结构后完成实现、真实 Windows 窗口验收和便携打包。内核以 [AvenRoute v0.0.1](https://github.com/kurumiZafkiel12/avenroute/releases/tag/v0.0.1) 为基线，可执行文件名为 AvenRoute.exe。单一 Rust 内核执行全部代理转发和分流。Flutter 管理界面、配置编辑和进程操作。能由 Rust 承担的非界面逻辑优先使用 Rust，包括配置校验、Windows 子进程生命周期保护和更新检验。
 
 ## 视觉
 

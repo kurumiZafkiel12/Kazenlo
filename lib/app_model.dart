@@ -40,7 +40,7 @@ class AppModel extends ChangeNotifier {
 
   static const baseline = '0.1.1';
   static const linuxBaseline = '0.1.4';
-  static const windowsBaseline = '0.1.6';
+  static const windowsBaseline = '0.1.7';
   static String get bundledVersion => Platform.isLinux
       ? linuxBaseline
       : Platform.isWindows
@@ -187,11 +187,11 @@ class AppModel extends ChangeNotifier {
     if (Platform.isWindows) {
       if (version != bundledVersion) {
         if (_protectedBin != null && verifyUpdate(version)) {
-          return File(p.join(_protectedBin!, version, 'avenroute.exe'));
+          return File(p.join(_protectedBin!, version, 'AvenRoute.exe'));
         }
         throw const FormatException('内核版本与预期不符，未登记该版本。');
       }
-      return File(p.join(_protectedBin ?? bin, 'avenroute.exe'));
+      return File(p.join(_protectedBin ?? bin, 'AvenRoute.exe'));
     }
     return File(p.join(bin, 'avenroute')).absolute;
   }
@@ -226,7 +226,7 @@ class AppModel extends ChangeNotifier {
 
   Future<void> recoverTun() => _operation(() async {
     final dir = await verifyKernel();
-    final result = await Process.run(p.join(dir, 'avenroute.exe'), [
+    final result = await Process.run(p.join(dir, 'AvenRoute.exe'), [
       '--recover-tun',
     ]);
     if (result.exitCode != 0) {

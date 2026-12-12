@@ -111,7 +111,7 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/../native/target/x86_64-pc-windows-msvc/release/kazenlo_native.dll"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/kernel-manifest.json"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/avenroute.exe"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/AvenRoute.exe"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/avenroute.example.yaml"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/avenroute.example.toml"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/wintun/bin/amd64/wintun.dll"
@@ -125,3 +125,20 @@ if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
 endif()
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/wintun/LICENSE.txt"
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" RENAME WINTUN-LICENSE.txt COMPONENT Runtime)
+
+install(CODE [[
+  file(GLOB entries RELATIVE "${CMAKE_INSTALL_PREFIX}" "${CMAKE_INSTALL_PREFIX}/*")
+  set(count 0)
+  foreach(entry IN LISTS entries)
+    string(TOLOWER "${entry}" lower)
+    if(lower STREQUAL "avenroute.exe")
+      if(NOT entry STREQUAL "AvenRoute.exe")
+        message(FATAL_ERROR "Incorrect kernel filename: ${entry}")
+      endif()
+      math(EXPR count "${count}+1")
+    endif()
+  endforeach()
+  if(NOT count EQUAL 1)
+    message(FATAL_ERROR "Expected one AvenRoute.exe")
+  endif()
+]] COMPONENT Runtime)
