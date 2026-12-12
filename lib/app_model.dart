@@ -1482,6 +1482,10 @@ class AppModel extends ChangeNotifier {
       throw const FormatException('请启动内核并输入域名或 IP 和有效端口。');
     }
     final result = await client.diagnose(host.trim(), port, udp);
+    final mode = result['mode']?.toString().toLowerCase();
+    if (mode == 'direct' || mode == 'global') {
+      return "当前为 ${mode == 'direct' ? 'Direct' : 'Global'} 模式，规则未参与匹配";
+    }
     final index = result['index'];
     return index == 0
         ? '默认策略 → ${result["target"]}'
