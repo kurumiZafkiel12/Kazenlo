@@ -5,6 +5,7 @@ param(
   [string]$SigningThumbprint,
   [hashtable]$ApprovedUpdates = @{},
   [switch]$DevTrust,
+  [switch]$TestSigning,
   [switch]$Offline
 )
 
@@ -114,6 +115,11 @@ try {
   $entries = @(Get-ChildItem 'build/windows/x64/runner/Release' -Name | Where-Object { $_ -ieq 'AvenRoute.exe' })
   if ($entries.Count -ne 1 -or $entries[0] -cne 'AvenRoute.exe') { throw 'Expected exactly AvenRoute.exe' }
   Sign-KazenloBinary 'build/windows/x64/runner/Release/Kazenlo.exe'
+  if (!$TestSigning) {
+    & ./scripts/verify-windows-assets.ps1 -Directory 'build/windows/x64/runner/Release'
+  } else {
+    Write-Warning 'Local test signing only. Do not publish.'
+  }
 } finally {
   $env:KAZENLO_BUILD_DEV_TRUST = $oldDev
   Pop-Location
