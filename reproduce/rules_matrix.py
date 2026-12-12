@@ -36,7 +36,19 @@ def check(rules, probes, inactive, files=(), extra=""):
                 snap = get('/rules')
                 print('declared', len(rules), 'served', len(snap['rules']), 'active',
                       snap['active'], 'inactive', snap['inactive'], snap['reasons'])
-                assert [r['raw'] for r in snap['rules']] == rules
+                for index, (row, line) in enumerate(zip(snap['rules'], rules, strict=True), 1):
+                    assert row['index'] == index
+                    if not row['active']:
+                        assert row['raw'] == line and row['reason']
+                        continue
+                    assert set(row) == {'index','type','payload','proxy','active'}
+                    fields = line.split(',')
+                    if fields[-1].lower() == 'no-resolve':
+                        fields.pop()
+                    kind = fields[0].replace('-', '').upper()
+                    assert row['type'].replace('-', '').upper() == ('MATCH' if kind=='FINAL' else kind)
+                    assert row['proxy'] == fields[-1]
+                    assert row['payload'].lower() == ','.join(fields[1:-1]).lower()
                 assert snap['inactive'] == inactive and snap['active'] + inactive == len(rules)
                 for host, port, network, index, target in probes:
                     result = get('/rules/diagnose?' + urlencode(dict(host=host,port=port,network=network)))
