@@ -10,6 +10,42 @@ import 'package:kazenlo/core_process.dart';
 void main() {
   final bundle = Platform.environment['KAZENLO_TEST_BUNDLE'];
 
+  testWidgets('100 log lines per second do not notify the application tree', (
+    tester,
+  ) async {
+    late AppModel model;
+    await tester.runAsync(() async {
+      final folder = await Directory.systemTemp.createTemp('kazenlo-logs-');
+      model = await AppModel.load(
+        bundledDirectory: bundle,
+        profileDirectory: folder,
+      );
+      addTearDown(() async {
+        model.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await folder.delete(recursive: true);
+      });
+    });
+    var updates = 0;
+    model.addListener(() => updates++);
+    model.logsVisible = true;
+    for (var i = 0; i < 100; i++) {
+      model.core.log(LogSource.stdout, 'line $i');
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    final visible = model.logRevision.value;
+    expect(visible, inInclusiveRange(5, 7));
+    model.logsVisible = false;
+    for (var i = 0; i < 100; i++) {
+      model.core.log(LogSource.stdout, 'hidden $i');
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(model.logRevision.value, visible);
+    expect(updates, 0);
+    expect(identical(model.history, model.history), isTrue);
+    debugPrint('100 lines/s: visible=$visible, hidden=0, root=$updates');
+  }, skip: !Platform.isWindows || bundle == null);
+
   testWidgets('zero capture routes display a warning', (tester) async {
     late AppModel model;
     await tester.runAsync(() async {
