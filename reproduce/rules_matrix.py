@@ -11,13 +11,14 @@ from urllib.request import build_opener, ProxyHandler
 exe = Path(sys.argv[1]).resolve()
 opener = build_opener(ProxyHandler({}))
 
-def check(rules, probes, inactive, files=()):
+def check(rules, probes, inactive, files=(), extra=""):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for source, name in files:
             shutil.copyfile(source, root / name)
+        (root/'provider.yaml').write_text("payload: ['provider.invalid']")
         path = root / 'rules.yaml'
-        path.write_text('mixed-port: 0\nexternal-controller: 127.0.0.1:0\nmode: rule\nrules:\n'
+        path.write_text(extra + 'mixed-port: 0\nexternal-controller: 127.0.0.1:0\nmode: rule\nrules:\n'
                         + ''.join('  - ' + json.dumps(row) + '\n' for row in rules), encoding='utf8')
         with subprocess.Popen([exe, path], cwd=root, stdout=subprocess.PIPE,
                               encoding='utf8', errors='replace') as proc:
@@ -55,16 +56,28 @@ check(['DOMAIN,exact.invalid,REJECT','DOMAIN,priority.suffix.invalid,DIRECT',
     ('regex42.invalid',80,'tcp',5,'Proxy'), ('203.0.113.5',80,'tcp',6,'REJECT'),
     ('2001:db8::1',80,'tcp',7,'REJECT'), ('port.invalid',8443,'tcp',8,'Proxy'),
     ('port.invalid',443,'udp',9,'REJECT'), ('other.invalid',80,'tcp',10,'DIRECT')], 0)
+provider = 'rule-providers: {cn: {type: file, behavior: domain, path: provider.yaml}}\n'
+selector = ['GEOSITE,cn,DIRECT','MATCH,REJECT']
+check(selector,[('provider.invalid',80,'tcp',1,'DIRECT')],0,extra=provider)
+check(['AND,((DST-PORT,invalid)),REJECT','MATCH,DIRECT'],
+      [('bad.invalid',80,'tcp',2,'DIRECT')],1)
 if len(sys.argv) == 5:
     sites, country = (sys.argv[2], 'geosite.dat'), (sys.argv[3], 'Country.mmdb')
     check(['GEOSITE,cn,DIRECT','GEOSITE,private,DIRECT','GEOSITE,category-ads-all,REJECT',
            'GEOSITE,geolocation-!cn,Proxy','MATCH,REJECT'],
           [('baidu.com',443,'tcp',1,'DIRECT'), ('qq.com',443,'tcp',1,'DIRECT'),
            ('localhost',80,'tcp',2,'DIRECT'),('google.com',443,'tcp',4,'Proxy')],0,[sites])
+    check(selector,[('provider.invalid',80,'tcp',1,'DIRECT'),
+                    ('baidu.com',80,'tcp',2,'REJECT')],0,[sites],provider)
+    for key in ('geodata-path','geosite-path'):
+        check(selector,[('baidu.com',80,'tcp',1,'DIRECT'),
+                        ('provider.invalid',80,'tcp',2,'REJECT')],0,
+              [(sites[0],'explicit.dat')],provider+key+': explicit.dat\n')
     sanitized = json.loads(Path(sys.argv[4]).read_text(encoding='utf8'))
     assert len(sanitized)==371
     check(sanitized, [], 4)
     check(sanitized, [], 3, [country])
+    check(sanitized, [], 1, [sites])
     check(sanitized, [], 0, [sites, country])
 
 def wire_matrix():
