@@ -126,7 +126,7 @@ class AppModel extends ChangeNotifier {
   bool get supportsSystemProxy =>
       Platform.isWindows || Platform.isAndroid || _linuxProxyAvailable;
   bool get supportsTun => Platform.isWindows;
-  bool get supportsCoreUpdates => Platform.isWindows;
+  bool get supportsCoreUpdates => Platform.isWindows && !development;
   String? get manualHttpProxy => running ? core.systemProxyAddress : null;
   String? get manualSocksProxy =>
       running ? CoreProcess.localAddress(core.mixed ?? core.socks) : null;
@@ -196,6 +196,7 @@ class AppModel extends ChangeNotifier {
     return File(p.join(bin, 'avenroute')).absolute;
   }
 
+  bool development = false;
   String? _protectedBin;
   bool staleRoutes = false;
 
@@ -257,7 +258,9 @@ class AppModel extends ChangeNotifier {
     String? bundledDirectory,
     Directory? profileDirectory,
   }) async {
-    final secure = Platform.isWindows && bundledDirectory == null;
+    final windowsHost = Platform.isWindows && bundledDirectory == null;
+    final dev = windowsHost && windowsDevelopment();
+    final secure = windowsHost && !dev;
     final protectedBin = secure ? await verifyKernel() : null;
     final native = NativeCore(bundledDirectory: bundledDirectory);
     final jobError = native.installJob();
@@ -270,7 +273,7 @@ class AppModel extends ChangeNotifier {
       data = profileDirectory ?? Directory(paths['filesDir']!);
     } else {
       bin = bundledDirectory ?? p.dirname(Platform.resolvedExecutable);
-      final override = Platform.environment['KAZENLO_DATA_DIR'];
+      final override = dev ? p.join(bin, 'dev-profile') : Platform.environment['KAZENLO_DATA_DIR'];
       final portable = File(p.join(bin, 'portable.enabled')).existsSync();
       data =
           profileDirectory ??
@@ -331,6 +334,8 @@ class AppModel extends ChangeNotifier {
       exampleToml,
       instance,
     );
+    model.development = dev;
+    if (dev) model._log(LogSource.system, 'DEV TRUST — 未校验来源');
     model._protectedBin = protectedBin;
     if (protectedBin != null) {
       final legacy = Directory(p.join(data.path, 'kernels'));
@@ -396,7 +401,7 @@ class AppModel extends ChangeNotifier {
       model._initializeLinuxSystemProxy();
       return model;
     }
-    if (!Platform.isWindows) return model;
+    if (!Platform.isWindows || dev) return model;
     try {
       if (protectedBin != null &&
           await File(p.join(data.path, 'sysproxy-backup.json')).exists()) {

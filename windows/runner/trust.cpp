@@ -7,6 +7,30 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#if defined(KAZENLO_DEV_TRUST) && !defined(_DEBUG)
+#error Development trust is restricted to Debug builds
+#endif
+extern "C" __declspec(dllexport) int KazenloDevMode() {
+#ifdef KAZENLO_DEV_TRUST
+  return 1;
+#else
+  return 0;
+#endif
+}
+#ifdef KAZENLO_DEV_TRUST
+bool prepare_trusted_runtime() {
+  wchar_t exe[32768];
+  DWORD n=GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
+  if (!n || n==ARRAYSIZE(exe)) return false;
+  auto dir=std::filesystem::path(exe).parent_path();
+  std::error_code ec;
+  for (auto name : {L"AvenRoute.exe",L"wintun.dll",L"kazenlo_native.dll"}) {
+    if (!std::filesystem::is_regular_file(dir / name,ec) || ec) return false;
+  }
+  OutputDebugStringW(L"DEV TRUST — 未校验来源\n");
+  return true;
+}
+#else
 #include "trust_pins.h"
 
 namespace {
@@ -265,3 +289,5 @@ bool prepare_trusted_runtime() {
   }
   return KazenloVerifyKernel() != nullptr;
 }
+
+#endif

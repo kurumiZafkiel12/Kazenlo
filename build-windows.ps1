@@ -4,12 +4,15 @@ param(
   [string]$CoreSha256,
   [string]$SigningThumbprint,
   [hashtable]$ApprovedUpdates = @{},
+  [switch]$DevTrust,
   [switch]$Offline
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($CoreExecutable) { $CoreExecutable = (Resolve-Path -LiteralPath $CoreExecutable).Path }
+$oldDev = $env:KAZENLO_BUILD_DEV_TRUST
+$env:KAZENLO_BUILD_DEV_TRUST = if ($DevTrust) { 'ON' } else { 'OFF' }
 Push-Location $PSScriptRoot
 try {
   $coreVersion = '0.1.7'
@@ -58,6 +61,16 @@ try {
   & cmd.exe /d /c $cmd
   if ($LASTEXITCODE -ne 0) { throw "Rust 构建失败（$LASTEXITCODE）。" }
 
+  if ($DevTrust) {
+    '{"development":true}' | Set-Content vendor/kernel-manifest.json -Encoding ascii
+    $flags = if ($Offline) { @('--offline') } else { @() }
+    & $Flutter --no-version-check pub get @flags
+    if ($LASTEXITCODE) { throw 'Debug dependencies failed' }
+    & $Flutter --no-version-check build windows --debug --no-pub
+    if ($LASTEXITCODE) { throw 'Debug build failed' }
+    return
+  }
+  if ($env:KAZENLO_BUILD_DEV_TRUST -ne 'OFF') {throw 'Release requires dev trust OFF'}
   $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningThumbprint"
   if (!$cert.HasPrivateKey) { throw 'Supply a code signing certificate thumbprint.' }
   function Sign-KazenloBinary([string]$File) {
@@ -95,9 +108,13 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Flutter 依赖准备失败（$LASTEXITCODE）。" }
   & $Flutter --no-version-check build windows --release --no-pub
   if ($LASTEXITCODE -ne 0) { throw "Flutter Windows 构建失败（$LASTEXITCODE）。" }
+  if (!(Select-String -Path 'build/windows/x64/CMakeCache.txt' -Pattern '^KAZENLO_DEV_TRUST:BOOL=OFF$')) {
+    throw 'Release requires KAZENLO_DEV_TRUST=OFF'
+  }
   $entries = @(Get-ChildItem 'build/windows/x64/runner/Release' -Name | Where-Object { $_ -ieq 'AvenRoute.exe' })
   if ($entries.Count -ne 1 -or $entries[0] -cne 'AvenRoute.exe') { throw 'Expected exactly AvenRoute.exe' }
   Sign-KazenloBinary 'build/windows/x64/runner/Release/Kazenlo.exe'
 } finally {
+  $env:KAZENLO_BUILD_DEV_TRUST = $oldDev
   Pop-Location
 }

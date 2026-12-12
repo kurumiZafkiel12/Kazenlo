@@ -42,3 +42,11 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+option(KAZENLO_DEV_TRUST "Allow unsigned app-local development assets in Debug only" OFF)
+if(DEFINED ENV{KAZENLO_BUILD_DEV_TRUST})
+  set(KAZENLO_DEV_TRUST "$ENV{KAZENLO_BUILD_DEV_TRUST}" CACHE BOOL "Debug only" FORCE)
+endif()
+if(KAZENLO_DEV_TRUST)
+  target_compile_definitions(${BINARY_NAME} PRIVATE "$<$<CONFIG:Debug>:KAZENLO_DEV_TRUST>")
+endif()

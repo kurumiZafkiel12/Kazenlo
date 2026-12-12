@@ -37,3 +37,6 @@ bool verifyUpdate(String version) {
     calloc.free(text);
   }
 }
+
+bool windowsDevelopment() => DynamicLibrary.executable()
+    .lookupFunction<Int32 Function(), int Function()>('KazenloDevMode')() == 1;
