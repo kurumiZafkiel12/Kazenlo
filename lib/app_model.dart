@@ -115,7 +115,11 @@ class AppModel extends ChangeNotifier {
   );
 
   final _history = ListQueue<CoreLog>();
-  List<CoreLog> get history => _history.toList(growable: false);
+  List<CoreLog>? _snapshot;
+  List<CoreLog> get history => _snapshot ??= List.unmodifiable(_history);
+  final logRevision = ValueNotifier<int>(0);
+  Timer? _logFlush;
+  bool logsVisible = false;
   bool get dirty => draft != saved;
   bool get unapplied => draft != applied;
   bool get running => core.phase == CorePhase.running;
@@ -581,6 +585,8 @@ class AppModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _logFlush?.cancel();
+    logRevision.dispose();
     _updateTimer?.cancel();
     _pollTimer?.cancel();
     if (!Platform.isLinux && systemProxy) {
@@ -617,7 +623,13 @@ class AppModel extends ChangeNotifier {
   void _log(LogSource source, String text) {
     if (_history.length == logLimit) _history.removeFirst();
     _history.add(CoreLog(source, text));
-    notifyListeners();
+    _snapshot = null;
+    if (logsVisible && !_disposed) {
+      _logFlush ??= Timer(const Duration(milliseconds: 150), () {
+        _logFlush = null;
+        if (logsVisible && !_disposed) logRevision.value++;
+      });
+    }
   }
 
   Future<void> _persist({
