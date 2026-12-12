@@ -43,3 +43,20 @@ bool windowsDevelopment() => DynamicLibrary.executable()
 
 bool windowsAccountChanged() => DynamicLibrary.executable()
     .lookupFunction<Int32 Function(), int Function()>('KazenloAccountChanged')() == 1;
+
+bool journalOwnerDead(int pid) {
+  final dll = DynamicLibrary.open('kernel32.dll');
+  final open = dll.lookupFunction<IntPtr Function(Uint32, Int32, Uint32),
+      int Function(int,int,int)>('OpenProcess');
+  final wait = dll.lookupFunction<Uint32 Function(IntPtr,Uint32),
+      int Function(int,int)>('WaitForSingleObject');
+  final close = dll.lookupFunction<Int32 Function(IntPtr), int Function(int)>('CloseHandle');
+  final error = dll.lookupFunction<Uint32 Function(), int Function()>('GetLastError');
+  final handle = open(0x100000,0,pid);
+  if (handle == 0) return error() == 87;
+  try {
+    return wait(handle,0)==0;
+  } finally {
+    close(handle);
+  }
+}

@@ -200,6 +200,22 @@ class AppModel extends ChangeNotifier {
   bool development = false;
   String? _protectedBin;
   bool staleRoutes = false;
+  String? routeWarning;
+  static String? journalWarning(String text, bool Function(int) dead) {
+    try {
+      final record=jsonDecode(text) as Map;
+      final owner=record['pid'] as int;
+      final routes=record['routes'] as List;
+      if (owner<=0 || owner>0xffffffff || record['guid'] is! String ||
+          record['index'] is! int || record['name'] is! String ||
+          record['timestamp'] is! int || routes.any((r)=>r is! Map || r['prefix'] is! String || r['next_hop'] is! String)) {
+        return '记录损坏';
+      }
+      return dead(owner) ? '检测到 ${routes.length} 条可能残留的 TUN 路由' : null;
+    } on Object {
+      return '记录损坏';
+    }
+  }
 
   Future<void> _scanRoutes() async {
     final dir = _protectedBin;
@@ -207,7 +223,13 @@ class AppModel extends ChangeNotifier {
     final root = Platform.environment['SystemRoot']!;
     final netsh = p.join(root, 'System32', 'netsh.exe');
     final journal = File(p.join(p.dirname(dir), 'tun-routes.json'));
-    staleRoutes = await journal.exists();
+    staleRoutes = false;
+    routeWarning = null;
+    if (await journal.exists()) {
+      routeWarning = journalWarning(await journal.readAsString(), journalOwnerDead);
+      staleRoutes = routeWarning != null;
+      return;
+    }
     for (final family in ['ipv4', 'ipv6']) {
       final result = await Process.run(netsh, [
         'interface',
@@ -230,11 +252,14 @@ class AppModel extends ChangeNotifier {
     final dir = await verifyKernel();
     final result = await Process.run(p.join(dir, 'AvenRoute.exe'), [
       '--recover-tun',
+      if (routeWarning == '记录损坏') '--force',
     ]);
+    final message=result.stdout.toString().trim();
+    _log(LogSource.system, message);
+    if (result.stderr.toString().trim().isNotEmpty) _log(LogSource.system, result.stderr.toString().trim());
     if (result.exitCode != 0) {
-      throw FormatException('TUN 恢复失败：${result.stderr}');
+      throw FormatException('TUN 恢复失败：$message');
     }
-    _log(LogSource.system, result.stdout.toString());
     await _scanRoutes();
   });
 

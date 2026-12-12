@@ -441,7 +441,9 @@ class Overview extends StatelessWidget {
           if (model.staleRoutes && !model.tunEnabled)
             TextButton(
               onPressed: model.busy ? null : model.recoverTun,
-              child: const Text('检测到可能残留的 TUN 路由，清理已登记的路由'),
+              child: Text(model.routeWarning == '记录损坏'
+                  ? 'TUN 记录损坏，强制清理记录（保留无法核实的路由）'
+                  : '${model.routeWarning ?? "检测到可能残留的 TUN 路由"}，清理已登记的路由'),
             ),
           if (Platform.isWindows && model.tunEnabled)
             Text(
