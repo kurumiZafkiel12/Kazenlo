@@ -1,3 +1,11 @@
+## Windows x64 简体中文安装版
+
+[下载 0.1.6 中文安装程序](https://github.com/kurumiZafkiel12/Kazenlo/releases/download/v0.1.6-setup.1/Kazenlo-0.1.6-windows-x64-setup-zh-CN-unsigned-test.exe)。本安装包未签名，请先与发布页 SHA-256 核对，以普通用户运行。无需解压，安装向导和卸载提示均使用简体中文。可以选择创建桌面快捷方式。
+
+本版安装到 `%LOCALAPPDATA%\Programs\Kazenlo-Preview`。从开始菜单启动「Kazenlo 测试版」，使用方法与下方便携版相同。两个版本共用 `%LOCALAPPDATA%\Kazenlo-Test` 配置，请勿同时运行。可从 Windows「设置 → 应用 → 已安装的应用」卸载，用户配置保留。
+
+构建安装包使用 Inno Setup 6.7.3，运行 `./installer/build-preview.ps1 -Archive <0.1.6便携包路径> -OutputDirectory <输出目录>`。脚本校验已发布的便携包和 [Inno Setup 简体中文语言文件](https://github.com/jrsoftware/issrc/blob/6ef32198ef1f7b7b375cd4b6b90896c2a58eb4c2/Files/Languages/ChineseSimplified.isl) 的摘要。
+
 ## Kazenlo 0.1.6 · Windows x64 未签名测试版
 
 仅从 [Kazenlo 发布页](https://github.com/kurumiZafkiel12/Kazenlo/releases/tag/v0.1.6) 下载。此版本没有 Authenticode 发布者签名，Windows 可能提示未知发布者。请用 Get-FileHash 核对 ZIP 与发布页的 SHA-256。不要关闭系统安全防护或安装任何测试证书。

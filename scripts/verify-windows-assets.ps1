@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string]$Directory,[string]$PrereleaseTag='')
-# This exact standard-user preview is the only unsigned distribution authorized.
+# Preview exceptions are restricted to the corresponding tag, name and digest.
 $previewName='Kazenlo-0.1.6-windows-x64-unsigned-test.zip'
 $previewHash='bc23128704d87868af16088bac32fd9e78e95820e9648351afe21fbbe5f5bc30'
 $ErrorActionPreference='Stop'
@@ -17,6 +17,12 @@ function Test-WindowsImage([IO.FileInfo]$Image,[bool]$Preview) {
   $cert=$sig.SignerCertificate
   if ($cert -and ($cert.Thumbprint -in $blocked -or $cert.Subject -eq $cert.Issuer -or $cert.Subject -match 'Local Verification|Test Certificate')) {
     throw "Test certificate rejected on $($Image.Name)"
+  }
+  if ($PrereleaseTag -ceq 'v0.1.6-setup.1' -and !$cert -and $sig.Status -eq 'NotSigned' -and
+      $Image.Name -ceq 'Kazenlo-0.1.6-windows-x64-setup-zh-CN-unsigned-test.exe' -and
+      (Get-FileHash -LiteralPath $Image.FullName -Algorithm SHA256).Hash -eq '6131a68e2a623f90e12882ae00da1a51fcdc44e550cc3031045cdf54689b2708') {
+    Write-Warning 'Unsigned Chinese installer preview only, verified by pinned digest'
+    return
   }
   if ($Preview -and !$cert -and $sig.Status -eq 'NotSigned' -and
       $Image.Name -cin 'AvenRoute.exe','Kazenlo.exe','kazenlo_native.dll','flutter_windows.dll') {
