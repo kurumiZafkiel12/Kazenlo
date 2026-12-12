@@ -333,6 +333,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                       child: FocusTraversalGroup(
                         child: Column(
                           children: [
+                            if (widget.model.accountChanged)
+                              const Text('当前以其他管理员账户运行，系统代理与配置将写入该账户。已禁用自动代理写入。'),
                             _commandStrip(
                               context,
                               constraints.maxWidth,

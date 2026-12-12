@@ -40,3 +40,6 @@ bool verifyUpdate(String version) {
 
 bool windowsDevelopment() => DynamicLibrary.executable()
     .lookupFunction<Int32 Function(), int Function()>('KazenloDevMode')() == 1;
+
+bool windowsAccountChanged() => DynamicLibrary.executable()
+    .lookupFunction<Int32 Function(), int Function()>('KazenloAccountChanged')() == 1;

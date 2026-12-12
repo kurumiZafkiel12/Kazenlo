@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <aclapi.h>
+#include <shellapi.h>
 #include <sddl.h>
 #include <shlobj.h>
 #include <softpub.h>
@@ -16,6 +17,10 @@ extern "C" __declspec(dllexport) int KazenloDevMode() {
 #else
   return 0;
 #endif
+}
+static bool accountChanged = false;
+extern "C" __declspec(dllexport) int KazenloAccountChanged() {
+  return accountChanged ? 1 : 0;
 }
 #ifdef KAZENLO_DEV_TRUST
 bool prepare_trusted_runtime() {
@@ -261,10 +266,41 @@ bool prepare_trusted_runtime() {
         !protected_path(kernel / L"wintun.dll") || !matches(kernel / L"wintun.dll", kDriver)) return false;
   } else if (installed && (!verify(kernel) || !protected_path(manifest) ||
              !matches(manifest, kManifest, false))) return false;
-  if (!IsUserAnAdmin()) {
-    ShellExecuteW(nullptr, L"runas", (app / L"Kazenlo.exe").c_str(), nullptr, app.c_str(), SW_SHOW);
+  HANDLE token;
+  TOKEN_ELEVATION elevation{};
+  DWORD length=0;
+  if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return false;
+  BOOL ok=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&length);
+  CloseHandle(token);
+  const wchar_t* sid=KazenloUserSid();
+  if (!ok || !sid) return false;
+  if (!elevation.TokenIsElevated) {
+    // UAC may rebuild the environment for another user. Carry the display hint
+    // as an argument too. Neither value grants any privilege.
+    SetEnvironmentVariableW(L"KAZENLO_LAUNCH_SID",sid);
+    std::wstring hint=std::wstring(L"--launch-sid=")+sid;
+    auto result=ShellExecuteW(nullptr,L"runas",(app / L"Kazenlo.exe").c_str(),hint.c_str(),app.c_str(),SW_SHOW);
+    DWORD error=GetLastError();
+    if (reinterpret_cast<INT_PTR>(result)<=32) {
+      MessageBoxW(nullptr,error==ERROR_CANCELLED ? L"已取消管理员授权，Kazenlo 将退出。" :
+          L"管理员授权未完成或已取消，无法启动 Kazenlo。",L"Kazenlo",MB_ICONWARNING);
+      ExitProcess(EXIT_FAILURE);
+    }
     ExitProcess(0);
   }
+  wchar_t from[256]{};
+  DWORD len=GetEnvironmentVariableW(L"KAZENLO_LAUNCH_SID",from,ARRAYSIZE(from));
+  std::wstring origin=len && len<ARRAYSIZE(from) ? from : L"";
+  int argc=0;
+  LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+  if (!argv) return false;
+  for (int i=1;i<argc;++i) {
+    std::wstring arg(argv[i]);
+    if (arg.rfind(L"--launch-sid=",0)==0) origin=arg.substr(13);
+  }
+  LocalFree(argv);
+  accountChanged=!origin.empty() && origin!=sid;
+  SetEnvironmentVariableW(L"KAZENLO_LAUNCH_SID",nullptr);
   if (!installed) {
     if (!ensure_directory(kernel.parent_path()) || !ensure_directory(kernel)) return false;
     for (auto file : {L"AvenRoute.exe", L"wintun.dll"}) {

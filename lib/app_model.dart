@@ -124,7 +124,7 @@ class AppModel extends ChangeNotifier {
   bool get unapplied => draft != applied;
   bool get running => core.phase == CorePhase.running;
   bool get supportsSystemProxy =>
-      Platform.isWindows || Platform.isAndroid || _linuxProxyAvailable;
+      (Platform.isWindows && !accountChanged) || Platform.isAndroid || _linuxProxyAvailable;
   bool get supportsTun => Platform.isWindows;
   bool get supportsCoreUpdates => Platform.isWindows && !development;
   String? get manualHttpProxy => running ? core.systemProxyAddress : null;
@@ -196,6 +196,7 @@ class AppModel extends ChangeNotifier {
     return File(p.join(bin, 'avenroute')).absolute;
   }
 
+  bool accountChanged = false;
   bool development = false;
   String? _protectedBin;
   bool staleRoutes = false;
@@ -334,6 +335,7 @@ class AppModel extends ChangeNotifier {
       exampleToml,
       instance,
     );
+    model.accountChanged = secure && windowsAccountChanged();
     model.development = dev;
     if (dev) model._log(LogSource.system, 'DEV TRUST — 未校验来源');
     model._protectedBin = protectedBin;
@@ -408,6 +410,7 @@ class AppModel extends ChangeNotifier {
         model._log(LogSource.system, '已忽略旧的用户目录代理备份，请核对系统代理。');
       }
       await model._scanRoutes();
+      if (model.accountChanged) return model;
       final rec = native.recoverSystemProxy(model._sysProxyBackupPath);
       if (rec['recovered'] == true) {
         model._log(LogSource.system, '检测到上次异常退出残留的系统代理，已自动恢复原有 Windows 代理设置。');
@@ -797,6 +800,7 @@ class AppModel extends ChangeNotifier {
   });
 
   Future<void> setSystemProxy(bool enable) => _operation(() async {
+    if (accountChanged) throw const FormatException('当前账户与发起账户不同，系统代理已禁用。');
     if (Platform.isLinux) {
       if (!enable) {
         _restoreLinuxSystemProxy();
