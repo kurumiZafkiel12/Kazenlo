@@ -1,4 +1,12 @@
+<div align="center">
+<img src="assets/app_icon.png" width="96" alt="Kazenlo icon">
+
 # Kazenlo
+
+**AvenRoute 纯 Rust 代理内核的 Windows 桌面客户端**
+
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE) ![Flutter](https://img.shields.io/badge/Flutter-02569B) [![Release](https://img.shields.io/github/v/release/kurumiZafkiel12/Kazenlo)](https://github.com/kurumiZafkiel12/Kazenlo/releases)
+</div>
 
 Windows x64 desktop controller for the pure-Rust **AvenRoute** proxy core.
 
