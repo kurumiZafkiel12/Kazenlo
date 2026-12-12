@@ -196,6 +196,7 @@ class AppModel extends ChangeNotifier {
     return File(p.join(bin, 'avenroute')).absolute;
   }
 
+  bool dropReady=true;
   bool accountChanged = false;
   bool development = false;
   String? _protectedBin;
@@ -360,6 +361,7 @@ class AppModel extends ChangeNotifier {
       exampleToml,
       instance,
     );
+    model.dropReady = !windowsHost || windowsDropReady();
     model.accountChanged = secure && windowsAccountChanged();
     model.development = dev;
     if (dev) model._log(LogSource.system, 'DEV TRUST — 未校验来源');

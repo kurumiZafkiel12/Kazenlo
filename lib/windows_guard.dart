@@ -60,3 +60,6 @@ bool journalOwnerDead(int pid) {
     close(handle);
   }
 }
+
+bool windowsDropReady()=> DynamicLibrary.executable()
+    .lookupFunction<Int32 Function(), int Function()>('KazenloDropReady')() == 1;

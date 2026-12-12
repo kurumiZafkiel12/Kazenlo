@@ -1,6 +1,10 @@
 #include "win32_window.h"
 
 #include <dwmapi.h>
+#include <shellapi.h>
+
+static bool dropReady = false;
+extern "C" __declspec(dllexport) int KazenloDropReady() { return dropReady ? 1 : 0; }
 #include <flutter_windows.h>
 
 #include "resource.h"
@@ -144,6 +148,10 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  DragAcceptFiles(window, TRUE);
+  dropReady = ChangeWindowMessageFilterEx(window, WM_DROPFILES, MSGFLT_ALLOW, nullptr) &&
+      ChangeWindowMessageFilterEx(window, WM_COPYDATA, MSGFLT_ALLOW, nullptr) &&
+      ChangeWindowMessageFilterEx(window, 0x0049, MSGFLT_ALLOW, nullptr);
   UpdateTheme(window);
 
   return OnCreate();

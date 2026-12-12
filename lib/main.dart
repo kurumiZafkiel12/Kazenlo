@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/services.dart' show MethodChannel, MethodCall;
 import 'dart:io';
 import 'dart:ui' show AppExitResponse, FramePhase;
 
@@ -230,6 +231,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (Platform.isWindows) _drops.setMethodCallHandler(_onDrop);
     WidgetsBinding.instance.addObserver(this);
     if (!widget.lowCapacity) {
       SchedulerBinding.instance.addTimingsCallback(_onTimings);
@@ -237,8 +239,32 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _updateRuntimePolling();
   }
 
+  static const _drops = MethodChannel('kazenlo/drop');
+  bool _asking=false;
+  Future<void> _onDrop(MethodCall call) async {
+    if (call.method!='onDrop'|| _asking || widget.model.busy || call.arguments is! String) return;
+    final path=call.arguments as String;
+    if (!RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path) ||
+        !const ['.yaml','.yml','.toml'].contains(p.extension(path).toLowerCase())) return;
+    _asking=true;
+    try {
+      final accept=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
+        title:const Text('导入配置'),
+        content:Text('确认导入以下本地文件？当前未保存的编辑将被替换。\n$path'),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('取消')),
+          TextButton(onPressed:()=>Navigator.pop(context,true),child:const Text('导入')),
+        ],
+      ));
+      if (!mounted || accept!=true) return;
+      await widget.model.importLocalFile(File(path));
+      if (mounted) visit(Destination.config);
+    } finally { _asking=false; }
+  }
+
   @override
   void dispose() {
+    if (Platform.isWindows) _drops.setMethodCallHandler(null);
     SchedulerBinding.instance.removeTimingsCallback(_onTimings);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

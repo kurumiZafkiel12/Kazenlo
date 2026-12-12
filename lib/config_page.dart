@@ -324,6 +324,8 @@ class _ConfigPageState extends State<ConfigPage> {
             indexLabel: '03 / PROFILES',
             detail: '导入配置、编辑规则并应用到内核。',
           ),
+          if (!model.dropReady)
+            const Text('以管理员运行时可能无法从资源管理器拖放，请使用文件选择器。'),
           const SizedBox(height: 18),
           Panel(
             child: Padding(

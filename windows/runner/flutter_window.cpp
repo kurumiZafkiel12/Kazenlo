@@ -1,6 +1,10 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <shellapi.h>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include "utils.h"
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -51,6 +55,19 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_DROPFILES) {
+    HDROP drop = reinterpret_cast<HDROP>(wparam);
+    wchar_t path[32768]{};
+    if (flutter_controller_ && DragQueryFileW(drop, 0xffffffff, nullptr, 0) == 1 &&
+        DragQueryFileW(drop, 0, path, ARRAYSIZE(path)) > 0) {
+      flutter::MethodChannel<flutter::EncodableValue> channel(
+          flutter_controller_->engine()->messenger(), "kazenlo/drop",
+          &flutter::StandardMethodCodec::GetInstance());
+      channel.InvokeMethod("onDrop", std::make_unique<flutter::EncodableValue>(Utf8FromUtf16(path)));
+    }
+    DragFinish(drop);
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
