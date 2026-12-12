@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5
+
+保留可信旧内核以便迁移失败回滚。便携只读模式可查看清单。为未来更新加入 Ed25519 验签，生产包要求时间戳。说明 Global、Direct 短路和 TUN 静态检查边界。
+
 ## 0.1.4 Windows candidate
 
 - Preserve AvenRoute.exe case through build, migration, manifest and update.

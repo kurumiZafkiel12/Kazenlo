@@ -4,12 +4,12 @@ Desktop controller for the **AvenRoute** proxy core.
 
 ## Windows x64
 
-[下载与安装须知](DOWNLOAD.md) · **便携版必须放在 Program Files 一级子目录且仅管理员可写**。系统代理作用于当前提权账户。若使用另一管理员的凭据，自动恢复与代理开关都会禁用。
+[下载与安装须知](DOWNLOAD.md) · **便携版全功能运行必须放在 Program Files 一级子目录且仅管理员可写**。系统代理作用于当前提权账户。若使用另一管理员的凭据，自动恢复与代理开关都会禁用。
 
 在配置页查看规则统计，启动内核后用「规则诊断」查询域名或 IP、端口和 TCP/UDP。未生效规则可从顶部「查看详情」进入日志复制。Windows 运行时 YAML 快照位于配置数据目录，默认是 `%LOCALAPPDATA%\Kazenlo`。可在该目录放置可信来源的 geosite.dat、Country.mmdb，或使用 YAML 的 geosite-path 和 mmdb-path 指定绝对路径。更换数据后重新应用。客户端不会自动下载地理数据库。
 
 
-Install in Program Files. For a portable build, place the entire folder directly under Program Files with administrator-only write access. See [SECURITY.md](SECURITY.md) for trust requirements. Windows requests administrator approval at startup. The Windows build includes the AvenRoute v0.1.7 candidate and the signed amd64 Wintun DLL. The default visual setting uses the simplified workspace. Import a configuration and start the core from the overview. The system proxy switch controls the Windows proxy settings for the account running Kazenlo.
+Install in Program Files. For a portable build, place the entire folder directly under Program Files with administrator-only write access. See [SECURITY.md](SECURITY.md) for trust requirements. Windows requests administrator approval at startup. The Windows build includes the AvenRoute v0.1.8 candidate and the signed amd64 Wintun DLL. The default visual setting uses the simplified workspace. Import a configuration and start the core from the overview. The system proxy switch controls the Windows proxy settings for the account running Kazenlo.
 
 To capture specific IPv4 or IPv6 destinations, put a `tun` section like this in your YAML profile, replace the documentation ranges with the network ranges for your proxy rules, apply it, and enable **TUN 网卡**:
 
@@ -24,7 +24,7 @@ tun:
 
 Use proxy rules for the captured destinations. Keep proxy servers, bootstrap DNS and DIRECT destinations outside the capture ranges so the core can reach them using the physical network. With an empty list, Kazenlo reports adapter readiness. Capture routes are installed in the Windows active store and removed on orderly stop. Default and split-default routes are rejected.
 
-To build the Windows candidate from source, build AvenRoute v0.1.7 for x64 with the MSVC toolchain. Run `build-windows.ps1 -CoreExecutable <path-to-AvenRoute.exe> -CoreSha256 <sha256> -SigningThumbprint <code-signing-certificate-thumbprint>` from the Kazenlo source tree. The script verifies version and checksum and bundles the official Wintun DLL.
+To build the Windows candidate from source, build AvenRoute v0.1.8 for x64 with the MSVC toolchain. Run `build-windows.ps1 -CoreExecutable <path-to-AvenRoute.exe> -CoreSha256 <sha256> -SigningThumbprint <code-signing-certificate-thumbprint>` from the Kazenlo source tree. The script verifies version and checksum and bundles the official Wintun DLL.
 
 ## Linux x64
 

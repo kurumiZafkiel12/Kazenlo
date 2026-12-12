@@ -21,3 +21,11 @@ TokenElevation 判断令牌状态。启动 SID 通过环境变量和 UAC 参数�
 KAZENLO_DEV_TRUST 默认 OFF，仅通过 build-windows.ps1 -DevTrust 显式开启 Debug。开发版使用应用目录中的 AvenRoute.exe、wintun.dll、kazenlo_native.dll 和 dev-profile，跳过发布签名与哈希验证，不部署到 ProgramData、不自动提权、不在线升级。只在可信开发目录下以普通权限运行。Release 构建强制 OFF。-TestSigning 仅供隔离验收，不能用于发布。发布前对最终目录和压缩包执行 scripts/verify-windows-assets.ps1。线上发布检查是事后复核，不会撤销已发布资产。
 
 --launch-sid 和 KAZENLO_LAUNCH_SID 仅提示跨账户启动，调用方可指定，不参与提权或鉴权。
+
+## 0.1.5 内核更新
+
+生产构建传入 -UpdatePublicKey（32 字节 Ed25519 原始公钥的标准 Base64）、-SigningThumbprint 和 -TimestampServer。私钥保存在独立离线签名设备，不能进入仓库、客户端或日志。轮换时先分发包含新公钥并由原 Authenticode 发布者签名的客户端，再用新密钥签署更新。旧客户端无法验证新清单时应升级客户端。
+
+稳定 Release 附件 update.json 包含 payload、signature 两个 Base64 字段。签名覆盖解码后的原始 UTF-8 JSON 字节。内部字段 version、min_client 是三段数字字符串，channel 为 stable，issued_at 为 Unix 秒，url 为对应标签的 AvenRoute-版本-windows-x86_64.zip 官方下载地址。sha256 为已签名 AvenRoute.exe 摘要，archive_sha256 为最终 ZIP 摘要，均使用小写十六进制。新版本必须高于运行版本与随包版本。缺少清单时仅使用编译期预设，错误签名不会回退。仅在启动新内核成功后保存版本，失败恢复原选择。测试构建不含正式密钥。版本比较依赖当前选择，不提供跨用户设置回滚的硬件单调计数器。
+
+旧版已签名内核和清单在切换前保留备份。检查 ACL、PE、发布者、驱动后迁移，复验失败恢复。异常中断留下 .legacy 或 .previous 时先核实再修复。受保护目录的安装升级不能通过普通用户自行删除文件修复。
