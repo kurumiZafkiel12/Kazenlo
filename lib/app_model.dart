@@ -380,7 +380,10 @@ class AppModel extends ChangeNotifier {
     model.dropReady = !windowsHost || windowsDropReady();
     model.accountChanged = secure && windowsAccountChanged();
     model.development = dev;
-    if (dev) model._log(LogSource.system, 'DEV TRUST — 未校验来源');
+    if (dev) {
+      model.updateMessage = '开发构建使用应用目录中的内核，已停用在线更新。';
+      model._log(LogSource.system, windowsDevBanner());
+    }
     model._protectedBin = protectedBin;
     if (protectedBin != null) {
       final legacy = Directory(p.join(data.path, 'kernels'));

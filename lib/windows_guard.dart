@@ -82,3 +82,9 @@ bool windowsDropReady() =>
           'KazenloDropReady',
         )() ==
     1;
+
+String windowsDevBanner() => DynamicLibrary.executable()
+    .lookupFunction<Pointer<Utf16> Function(), Pointer<Utf16> Function()>(
+      'KazenloDevBanner',
+    )()
+    .toDartString();

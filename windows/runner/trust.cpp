@@ -23,6 +23,9 @@ extern "C" __declspec(dllexport) int KazenloAccountChanged() {
   return accountChanged ? 1 : 0;
 }
 #ifdef KAZENLO_DEV_TRUST
+extern "C" __declspec(dllexport) const wchar_t* KazenloDevBanner() {
+  return L"DEV TRUST — 未校验来源";
+}
 bool prepare_trusted_runtime() {
   wchar_t exe[32768];
   DWORD n=GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
