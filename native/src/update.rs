@@ -1,3 +1,4 @@
+mod signed;
 use crate::http;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -98,6 +99,25 @@ fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
     let installed = version(&request.version).ok_or("本地版本号无效。")?;
     if latest_version <= installed {
         return Ok(json!({"version": latest, "available": false}));
+    }
+    if let Some(key)=signed::key(){
+        let r=http::get(&format!("{DOWNLOAD}{tag}/update.json"),true,MAX_METADATA)?;
+        if r.code!=404 {
+            let data=r.ok()?;
+            let metadata=signed::verify(&data,key,&request.version,latest)?;
+            let archive=http::get(&metadata.url,true,MAX_BYTES)?.ok()?;
+            let size=archive.len();
+            let staged=stage_verified(archive,size,&metadata.archive_sha256,&request.directory,latest,&metadata.sha256)?;
+            let slot=request.directory.join(latest);
+            let temp=slot.join(format!("receipt-{}.tmp",std::process::id()));
+            let mut file=fs::File::create_new(&temp)?;
+            file.write_all(&data)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(temp,slot.join("update.json"))?;
+            if fs::read(slot.join("update.json"))?!=data{return Err("更新清单落盘验证失败".into())}
+            return Ok(staged)
+        }
     }
     // A server-supplied digest cannot extend the embedded release allowlist.
     let pinned = option_env!("KAZENLO_APPROVED").unwrap_or("")

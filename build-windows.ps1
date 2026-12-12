@@ -5,6 +5,7 @@ param(
   [string]$SigningThumbprint,
   [hashtable]$ApprovedUpdates = @{},
   [switch]$DevTrust,
+  [string]$UpdatePublicKey,
   [string]$TimestampServer,
   [switch]$TestSigning,
   [switch]$Offline
@@ -52,6 +53,9 @@ try {
   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
   $env:KAZENLO_VS = & $vswhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -property installationPath
   if (!$env:KAZENLO_VS) { throw '缺少 Visual Studio C++ x64 工具链。' }
+  if ($UpdatePublicKey -and [Convert]::FromBase64String($UpdatePublicKey).Length -ne 32) { throw 'Expected raw Ed25519 public key in base64' }
+  if (!$UpdatePublicKey -and !$DevTrust -and !$TestSigning) {throw 'Production requires -UpdatePublicKey'}
+  $env:KAZENLO_UPDATE_KEY=$UpdatePublicKey
   $env:KAZENLO_APPROVED = ($ApprovedUpdates.GetEnumerator() | ForEach-Object {
     if ($_.Key -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or [version]$_.Key -le [version]$coreVersion -or $_.Value -notmatch '^[0-9a-fA-F]{64}$') {
       throw 'Invalid approved version or signed file digest.'

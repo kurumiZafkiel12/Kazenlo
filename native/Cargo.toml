@@ -17,6 +17,7 @@ toml = "0.9"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+ring = '0.17.14'
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Networking_WinHttp",

@@ -224,14 +224,33 @@ extern "C" __declspec(dllexport) const wchar_t* KazenloUserSid() {
 
 extern "C" __declspec(dllexport) int KazenloVerifyUpdate(const wchar_t* version) {
   if (!version || !KazenloVerifyKernel()) return 0;
-  for (auto pin : kUpdates) {
-    if (!pin.version || wcscmp(pin.version, version)) continue;
-    auto slot = kernel / pin.version;
-    if (!protected_path(slot)) return 0;
-    auto driver = slot / L"wintun.dll";
-    if (!CopyFileW((kernel / L"wintun.dll").c_str(), driver.c_str(), TRUE)
-        && GetLastError() != ERROR_FILE_EXISTS) return 0;
-    return verify(slot, pin.digest) ? 1 : 0;
+  if (!*version || *version==L'.' || wcsspn(version,L"0123456789.")!=wcslen(version) ||
+      wcsstr(version,L"..") || version[wcslen(version)-1]==L'.') return 0;
+  auto slot=kernel/version;
+  if (!protected_path(slot)) return 0;
+  auto driver=slot/L"wintun.dll";
+  if (!CopyFileW((kernel/L"wintun.dll").c_str(),driver.c_str(),TRUE)
+      && GetLastError()!=ERROR_FILE_EXISTS) return 0;
+  if (!verify_integrity(slot)) return 0;
+  auto receipt=slot/L"update.json";
+  std::error_code ec;
+  if (std::filesystem::exists(receipt,ec)) {
+    if (!protected_path(receipt)) return 0;
+    auto library=LoadLibraryExW((app/L"kazenlo_native.dll").c_str(),nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!library) return 0;
+    using Check=int(__cdecl*)(const wchar_t*,size_t);
+    auto proc=GetProcAddress(library,"kazenlo_signed_slot");
+    Check check=nullptr;
+    static_assert(sizeof(proc)==sizeof(check));
+    memcpy(&check,&proc,sizeof(check));
+    int result=check ? check(slot.c_str(),slot.native().size()) : 0;
+    FreeLibrary(library);
+    return result;
+  }
+  if (ec) return 0;
+  for (auto pin:kUpdates) {
+    if (pin.version && !wcscmp(pin.version,version)) return matches_pin(slot,pin.digest);
   }
   return 0;
 }
