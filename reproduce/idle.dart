@@ -1,5 +1,5 @@
 import 'dart:io';
-import '../lib/clash_api.dart';
+import 'package:kazenlo/clash_api.dart';
 
 Future<void> main(List<String> args) async {
   final dir = await Directory.systemTemp.createTemp('kzidle');
@@ -35,7 +35,7 @@ Future<void> main(List<String> args) async {
               line.contains('127.0.0.1:$number ') && line.contains('TIME_WAIT'),
         )
         .length;
-    print('seconds=${watch.elapsed.inSeconds}, polls=$polls, TIME_WAIT=$count');
+    stdout.writeln('seconds=${watch.elapsed.inSeconds}, polls=$polls, TIME_WAIT=$count');
   } finally {
     api.dispose();
     await stop.create();
