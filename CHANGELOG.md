@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4 Windows candidate
+
+- Preserve AvenRoute.exe case through build, migration, manifest and update.
+- Show inactive rules with raw log entries and live domain/IP diagnostics.
+- Isolate Debug trust, check token elevation and prevent cross-account automatic proxy writes.
+- Check journal ownership and expose corruption. Confirm dropped files and retain the file picker.
+- Check published hashes, signatures and development markers.
+
+
 ## 0.1.3 Windows release gate
 
 - Verify publisher, AMD64 images, hashes and ACLs before UAC and kernel execution. Use Program Files and protected ProgramData storage to isolate trusted code from user profiles.
