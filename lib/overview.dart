@@ -438,6 +438,11 @@ class Overview extends StatelessWidget {
                   ),
               ],
             ),
+          if (model.staleRoutes && !model.tunEnabled)
+            TextButton(
+              onPressed: model.busy ? null : model.recoverTun,
+              child: const Text('检测到可能残留的 TUN 路由，清理已登记的路由'),
+            ),
           if (Platform.isWindows && model.tunEnabled)
             Text(model.tunStatus, style: Theme.of(context).textTheme.bodySmall),
           if (Platform.isLinux &&

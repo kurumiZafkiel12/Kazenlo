@@ -130,7 +130,9 @@ class CoreProcess {
         run.exited.future.then<void>(
           (_) => throw const FormatException('内核启动后退出。'),
         ),
-      ]).timeout(const Duration(seconds: 8));
+      ]).timeout(
+        Duration(seconds: Platform.isWindows && config.isYaml ? 20 : 8),
+      );
       // Give AvenRoute a brief moment to emit all listener lines (MIXED/SOCKS5/HTTP/API/TUN)
       await Future<void>.delayed(const Duration(milliseconds: 90));
       if (_current != run || !native.alive(process.pid)) {
@@ -288,7 +290,7 @@ class CoreProcess {
 
   Future<void> _terminate(_CoreRun run) async {
     final stopFile = run.stopFile;
-    if (stopFile != null && run.tunRouteCount != null && _current == run) {
+    if (stopFile != null && _current == run) {
       try {
         await stopFile.writeAsString('', flush: true);
         await run.exited.future.timeout(const Duration(seconds: 8));
@@ -327,6 +329,7 @@ class CoreProcess {
       try {
         await _terminate(run);
       } on TimeoutException {
+        tunDevice = null;
         run.expectedExit = false;
         phase = CorePhase.failed;
         error = '内核尚未退出，请重试停止或关闭客户端。';

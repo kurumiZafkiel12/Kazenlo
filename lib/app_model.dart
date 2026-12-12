@@ -177,6 +177,43 @@ class AppModel extends ChangeNotifier {
   }
 
   String? _protectedBin;
+  bool staleRoutes = false;
+
+  Future<void> _scanRoutes() async {
+    final dir = _protectedBin;
+    if (dir == null || tunEnabled) return;
+    final root = Platform.environment['SystemRoot']!;
+    final netsh = p.join(root, 'System32', 'netsh.exe');
+    final journal = File(p.join(p.dirname(dir), 'tun-routes.json'));
+    staleRoutes = await journal.exists();
+    for (final family in ['ipv4', 'ipv6']) {
+      final result = await Process.run(netsh, [
+        'interface',
+        family,
+        'show',
+        'route',
+      ]);
+      if (result.exitCode != 0) {
+        _log(LogSource.system, '无法读取 $family 路由。');
+      } else if (RegExp(
+        r'\bAvenRoute\b',
+        caseSensitive: false,
+      ).hasMatch(result.stdout as String)) {
+        staleRoutes = true;
+      }
+    }
+  }
+
+  Future<void> recoverTun() => _operation(() async {
+    final dir = await verifyKernel();
+    final result = await Process.run(p.join(dir, 'avenroute.exe'), [
+      '--recover-tun',
+    ]);
+    if (result.exitCode != 0)
+      throw FormatException('TUN 恢复失败：${result.stderr}');
+    _log(LogSource.system, result.stdout.toString());
+    await _scanRoutes();
+  });
 
   static String _linuxDataHome() {
     final xdg = Platform.environment['XDG_DATA_HOME'];
@@ -326,6 +363,7 @@ class AppModel extends ChangeNotifier {
     }
     if (!Platform.isWindows) return model;
     try {
+      await model._scanRoutes();
       final rec = native.recoverSystemProxy(model._sysProxyBackupPath);
       if (rec['recovered'] == true) {
         model._log(LogSource.system, '检测到上次异常退出残留的系统代理，已自动恢复原有 Windows 代理设置。');
@@ -1369,7 +1407,15 @@ class AppModel extends ChangeNotifier {
       );
     } finally {
       try {
-        await snapshot.delete();
+        for (var retry = 0; retry < 4; retry++) {
+          try {
+            await snapshot.delete();
+            break;
+          } on FileSystemException {
+            if (retry == 3) rethrow;
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
       } on FileSystemException catch (error) {
         _log(LogSource.system, '无法删除临时配置。$error');
       }
