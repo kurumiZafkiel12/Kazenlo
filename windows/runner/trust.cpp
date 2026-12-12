@@ -148,6 +148,22 @@ extern "C" __declspec(dllexport) const wchar_t* KazenloVerifyKernel() {
       ? kernel.c_str() : nullptr;
 }
 
+extern "C" __declspec(dllexport) const wchar_t* KazenloUserSid() {
+  static std::wstring sid;
+  HANDLE token;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return nullptr;
+  DWORD length = 0;
+  alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+  BOOL ok = GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &length);
+  CloseHandle(token);
+  LPWSTR text = nullptr;
+  if (!ok || !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid, &text))
+    return nullptr;
+  sid = text;
+  LocalFree(text);
+  return sid.c_str();
+}
+
 bool prepare_trusted_runtime() {
   wchar_t path[32768];
   DWORD size = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));

@@ -141,10 +141,16 @@ class AppModel extends ChangeNotifier {
 
   Profile get example => exampleYaml;
   File get _settings => File(p.join(data.path, 'settings.json'));
-  String get _sysProxyBackupPath => p.join(
-    Platform.isLinux ? data.absolute.path : data.path,
-    'sysproxy-backup.json',
-  );
+  String get _sysProxyBackupPath {
+    final protected = _protectedBin;
+    if (protected != null) {
+      return p.join(p.dirname(protected), 'sysproxy-${windowsUserSid()}.json');
+    }
+    return p.join(
+      Platform.isLinux ? data.absolute.path : data.path,
+      'sysproxy-backup.json',
+    );
+  }
 
   List<ProxyNodeInfo> get proxyGroups {
     final ordered = <ProxyNodeInfo>[];
@@ -323,6 +329,19 @@ class AppModel extends ChangeNotifier {
       instance,
     );
     model._protectedBin = protectedBin;
+    if (protectedBin != null) {
+      final legacy = Directory(p.join(data.path, 'kernels'));
+      final retired = Directory(p.join(data.path, 'kernels.retired'));
+      if (await FileSystemEntity.type(legacy.path, followLinks: false) ==
+              FileSystemEntityType.directory &&
+          !await retired.exists()) {
+        try {
+          await legacy.rename(retired.path);
+        } on FileSystemException {
+          model._log(LogSource.system, '旧内核缓存无法归档，已忽略。');
+        }
+      }
+    }
     final settings = model._settings;
     if (await settings.exists()) {
       try {
@@ -375,6 +394,10 @@ class AppModel extends ChangeNotifier {
     }
     if (!Platform.isWindows) return model;
     try {
+      if (protectedBin != null &&
+          await File(p.join(data.path, 'sysproxy-backup.json')).exists()) {
+        model._log(LogSource.system, '已忽略旧的用户目录代理备份，请核对系统代理。');
+      }
       await model._scanRoutes();
       final rec = native.recoverSystemProxy(model._sysProxyBackupPath);
       if (rec['recovered'] == true) {
@@ -1537,6 +1560,15 @@ class AppModel extends ChangeNotifier {
     try {
       if (core.hasProcess) await core.stop();
       await _launch(previous, previousVersion);
+      if (Platform.isWindows && systemProxy) {
+        final endpoint = core.systemProxyAddress;
+        native.setSystemProxy(
+          enable: endpoint != null,
+          server: endpoint,
+          statePath: _sysProxyBackupPath,
+        );
+        systemProxy = endpoint != null;
+      }
       await refreshRuntimeState(restoreSelections: true);
       applyFailure = '$applyFailure\n已恢复上一份可用配置和内核。';
     } catch (error) {

@@ -13,3 +13,12 @@ Future<String> verifyKernel() async {
   }
   return result.toDartString();
 }
+
+String windowsUserSid() {
+  final sid = DynamicLibrary.executable()
+      .lookupFunction<Pointer<Utf16> Function(), Pointer<Utf16> Function()>(
+        'KazenloUserSid',
+      )();
+  if (sid == nullptr) throw const FileSystemException('无法识别当前账户。');
+  return sid.toDartString();
+}
