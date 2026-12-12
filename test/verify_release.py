@@ -44,6 +44,13 @@ def stage(version, folder):
 
 
 with tempfile.TemporaryDirectory(prefix="kazenlo-update-") as folder:
+    folder = Path(folder) / "bin"
+    folder.mkdir()
+    image = reference.read_bytes()
+    (folder / "AvenRoute.exe").write_bytes(image)
+    (folder.parent / "kernel-manifest.json").write_text(json.dumps({
+        "files":{"AvenRoute.exe":hashlib.sha256(image).hexdigest()}
+    }))
     up_to_date = stage(expected_version, folder)
     assert up_to_date == {"available": False, "version": expected_version}, (
         f"Expected up-to-date for {expected_version}, got {up_to_date}"
