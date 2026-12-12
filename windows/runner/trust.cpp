@@ -127,11 +127,11 @@ bool ensure_directory(const Path& dir) {
   return created && protected_path(dir);
 }
 
-bool verify(const Path& dir) {
+bool verify(const Path& dir, const wchar_t* digest = kCore) {
   auto exe = dir / L"avenroute.exe";
   auto dll = dir / L"wintun.dll";
   return protected_path(dir) && protected_path(exe) && protected_path(dll) &&
-      matches(exe, kCore) && matches(dll, kDriver) && signed_by_publisher(exe);
+      matches(exe, digest) && matches(dll, kDriver) && signed_by_publisher(exe);
 }
 
 bool check_app() {
@@ -162,6 +162,20 @@ extern "C" __declspec(dllexport) const wchar_t* KazenloUserSid() {
   sid = text;
   LocalFree(text);
   return sid.c_str();
+}
+
+extern "C" __declspec(dllexport) int KazenloVerifyUpdate(const wchar_t* version) {
+  if (!version || !KazenloVerifyKernel()) return 0;
+  for (auto pin : kUpdates) {
+    if (!pin.version || wcscmp(pin.version, version)) continue;
+    auto slot = kernel / pin.version;
+    if (!protected_path(slot)) return 0;
+    auto driver = slot / L"wintun.dll";
+    if (!CopyFileW((kernel / L"wintun.dll").c_str(), driver.c_str(), TRUE)
+        && GetLastError() != ERROR_FILE_EXISTS) return 0;
+    return verify(slot, pin.digest) ? 1 : 0;
+  }
+  return 0;
 }
 
 bool prepare_trusted_runtime() {

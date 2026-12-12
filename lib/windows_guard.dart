@@ -22,3 +22,18 @@ String windowsUserSid() {
   if (sid == nullptr) throw const FileSystemException('无法识别当前账户。');
   return sid.toDartString();
 }
+
+bool verifyUpdate(String version) {
+  if (!RegExp(r'^[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(version)) return false;
+  final guard = DynamicLibrary.executable()
+      .lookupFunction<
+        Int32 Function(Pointer<Utf16>),
+        int Function(Pointer<Utf16>)
+      >('KazenloVerifyUpdate');
+  final text = version.toNativeUtf16(allocator: calloc);
+  try {
+    return guard(text) == 1;
+  } finally {
+    calloc.free(text);
+  }
+}

@@ -186,6 +186,9 @@ class AppModel extends ChangeNotifier {
     }
     if (Platform.isWindows) {
       if (version != bundledVersion) {
+        if (_protectedBin != null && verifyUpdate(version)) {
+          return File(p.join(_protectedBin!, version, 'avenroute.exe'));
+        }
         throw const FormatException('内核版本与预期不符，未登记该版本。');
       }
       return File(p.join(_protectedBin ?? bin, 'avenroute.exe'));
@@ -351,7 +354,8 @@ class AppModel extends ChangeNotifier {
         final applied = Profile.fromJson(json['applied'] as Map);
         final mode = ThemeMode.values.byName(json['theme'] as String);
         final version = json['version'];
-        if (Platform.isWindows && version != bundledVersion) {
+        final approved = secure && version is String && version != bundledVersion && verifyUpdate(version);
+        if (Platform.isWindows && version != bundledVersion && !approved) {
           model._log(LogSource.system, '已忽略未登记的内核版本，使用随包版本。');
         }
         model.saved = model.draft = saved;
@@ -369,7 +373,7 @@ class AppModel extends ChangeNotifier {
             (k, v) => MapEntry(k.toString(), v.toString()),
           );
         }
-        model.version = bundledVersion;
+        model.version = approved ? version : bundledVersion;
       } catch (error) {
         final backup =
             'settings-invalid-${DateTime.now().millisecondsSinceEpoch}.json';
@@ -1592,9 +1596,13 @@ class AppModel extends ChangeNotifier {
     notifyListeners();
     final current = version;
     try {
+      if (_protectedBin != null) await verifyKernel();
       final result = await NativeCore.stage(current, _protectedBin ?? bin);
       if (version != current) return;
       if (result['available'] == true) {
+        if (_protectedBin != null && !verifyUpdate(result['version'] as String)) {
+          throw const FormatException('文件被修改或来源不可信。');
+        }
         update = CoreRelease(
           result['version'] as String,
           result['path'] as String,

@@ -3,6 +3,7 @@ param(
   [string]$CoreExecutable,
   [string]$CoreSha256,
   [string]$SigningThumbprint,
+  [hashtable]$ApprovedUpdates = @{},
   [switch]$Offline
 )
 
@@ -36,6 +37,12 @@ try {
   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
   $env:KAZENLO_VS = & $vswhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -property installationPath
   if (!$env:KAZENLO_VS) { throw '缺少 Visual Studio C++ x64 工具链。' }
+  $env:KAZENLO_APPROVED = ($ApprovedUpdates.GetEnumerator() | ForEach-Object {
+    if ($_.Key -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or [version]$_.Key -le [version]$coreVersion -or $_.Value -notmatch '^[0-9a-fA-F]{64}$') {
+      throw 'Invalid approved version or signed file digest.'
+    }
+    $_.Key + '=' + $_.Value.ToLowerInvariant()
+  }) -join ','
   $cargoMode = if ($Offline) { ' --offline' } else { '' }
   $cmd = 'call "%KAZENLO_VS%\VC\Auxiliary\Build\vcvars64.bat" && cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path native/Cargo.toml' + $cargoMode
   & cmd.exe /d /c $cmd
@@ -56,13 +63,22 @@ try {
     Driver = (Get-FileHash 'vendor/wintun/bin/amd64/wintun.dll').Hash
     Native = (Get-FileHash $native).Hash
   }
-  @{version=$coreVersion; architecture='x64'; files=@{
+  @{version=$coreVersion; architecture='x64'; updates=$ApprovedUpdates; files=@{
     'avenroute.exe'=$pins.Core; 'wintun.dll'=$pins.Driver; 'kazenlo_native.dll'=$pins.Native
   }} | ConvertTo-Json | Set-Content 'vendor/kernel-manifest.json' -Encoding ascii
   $pins.Manifest = (Get-FileHash 'vendor/kernel-manifest.json').Hash
   $pins.GetEnumerator() | ForEach-Object {
     'constexpr wchar_t k' + $_.Key + '[] = L"' + $_.Value + '";'
   } | Set-Content 'windows/runner/trust_pins.h' -Encoding ascii
+
+  @(
+    'struct UpdatePin { const wchar_t* version; const wchar_t* digest; };'
+    'constexpr UpdatePin kUpdates[] = {'
+    $ApprovedUpdates.GetEnumerator() | ForEach-Object {
+      '  {L"' + $_.Key + '", L"' + $_.Value.ToUpperInvariant() + '"},'
+    }
+    '  {nullptr, nullptr}};'
+  ) | Add-Content 'windows/runner/trust_pins.h' -Encoding ascii
 
   $pubFlags = if ($Offline) { @('--offline') } else { @() }
   & $Flutter --no-version-check pub get @pubFlags

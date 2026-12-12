@@ -88,9 +88,10 @@ fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
         return Ok(json!({"version": latest, "available": false}));
     }
     // A server-supplied digest cannot extend the embedded release allowlist.
-    if latest != "0.1.6" {
-        return Err("新版本未在客户端清单中登记，请更新已签名的客户端。".into());
-    }
+    let pinned = option_env!("KAZENLO_APPROVED").unwrap_or("")
+        .split(',').filter_map(|s| s.split_once('='))
+        .find(|(v, hash)| *v == latest && valid_digest(hash))
+        .ok_or("新版本未在客户端清单中登记，请更新已签名的客户端。")?.1;
     let candidates = candidate_filenames(latest);
     let (url, expected, size) = if let Some(release) = &release {
         let asset = release
@@ -134,7 +135,7 @@ fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
     };
     let archive = http::get(&url, true, MAX_BYTES)?.ok()?;
     let size = size.unwrap_or(archive.len());
-    stage_verified(archive, size, &expected, &request.directory, latest)
+    stage_verified(archive, size, &expected, &request.directory, latest, pinned)
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -154,19 +155,33 @@ fn stage_verified(
     expected: &str,
     directory: &Path,
     latest: &str,
+    pinned: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     if archive.len() != size || format!("{:x}", Sha256::digest(&archive)) != expected {
         return Err("内核下载的 SHA-256 或文件大小校验失败。".into());
     }
 
     let slot = directory.join(latest);
-    fs::create_dir_all(&slot)?;
+    match fs::create_dir(&slot) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            use std::os::windows::fs::MetadataExt;
+            let meta = fs::symlink_metadata(&slot)?;
+            if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+                return Err("内核更新目录无效。".into());
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
     let temporary_zip = slot.join(format!("download-{}.zip", std::process::id()));
     fs::write(&temporary_zip, archive)?;
     let extracted = extract(&temporary_zip, "AvenRoute.exe")
         .or_else(|_| extract(&temporary_zip, "avenroute.exe"));
     let _ = fs::remove_file(temporary_zip);
     let bytes = extracted?;
+    if format!("{:x}", Sha256::digest(&bytes)) != pinned {
+        return Err("内核与内置清单不匹配。".into());
+    }
     if !is_x64_pe(&bytes) {
         return Err("发布包中的内核不是 Windows x64 可执行文件。".into());
     }
@@ -250,9 +265,13 @@ mod tests {
             std::env::temp_dir().join(format!("kazenlo-release-test-{}", std::process::id()));
         let size = archive.len();
         assert!(
-            stage_verified(archive.clone(), size, "wrong-digest", &directory, "0.1.4").is_err()
+            stage_verified(archive.clone(), size, "wrong-digest", &directory, "0.1.4", "invalid").is_err()
         );
         assert!(!directory.exists());
+        fs::create_dir(&directory).unwrap();
+        assert!(stage_verified(archive.clone(), size, &format!("{:x}", Sha256::digest(&archive)),
+            &directory, "0.1.4", "invalid").is_err());
+        assert!(!directory.join("0.1.4/avenroute.exe").exists());
         for _ in 0..2 {
             let staged = stage_verified(
                 archive.clone(),
@@ -260,6 +279,7 @@ mod tests {
                 "12236ff149e9f0cb327d1c1ec8c82c8b68eca4d03cba9dfa476700f5b6104050",
                 &directory,
                 "0.1.4",
+                "26488943420000e0a15c43f58050d3c98cbeb6a58dc41bd314eb0491769847d3",
             )
             .unwrap();
             let path = staged["path"].as_str().unwrap();
