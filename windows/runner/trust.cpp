@@ -185,14 +185,28 @@ bool prepare_trusted_runtime() {
   app = Path(path).parent_path();
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, path))) return false;
   if (app.parent_path() != Path(path) || !protected_path(app)) {
+    const bool signed_files = signed_by_publisher(app / L"Kazenlo.exe") &&
+        signed_by_publisher(app / L"kazenlo_native.dll") &&
+        signed_by_publisher(app / L"avenroute.exe");
+    if (!signed_files) {
+      MessageBoxW(nullptr, L"文件被修改或来源不可信。请使用受信任的安装包并移到 Program Files。用户可写目录无法安全提权。",
+                  L"Kazenlo", MB_ICONWARNING);
+      ExitProcess(EXIT_FAILURE);
+    }
     MessageBoxW(nullptr, L"请将完整目录移到 Program Files 下的受保护目录，或使用安装包。用户可写目录无法安全提权。",
                 L"Kazenlo", MB_ICONWARNING);
-    return false;
+    ExitProcess(EXIT_FAILURE);
   }
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, path))) return false;
   kernel = Path(path) / L"Kazenlo" / L"bin";
   if (!check_app() || !verify(app)) return false;
   std::error_code ec;
+  // Include Flutter's AOT data, static DLL dependencies and nested directories.
+  std::filesystem::recursive_directory_iterator it(app, ec), end;
+  for (; !ec && it != end; it.increment(ec)) {
+    if (!protected_path(it->path())) return false;
+  }
+  if (ec) return false;
   bool installed = std::filesystem::exists(kernel, ec);
   if (ec || (installed && (!protected_path(kernel.parent_path()) || !verify(kernel)))) return false;
   if (!IsUserAnAdmin()) {
