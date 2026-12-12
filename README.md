@@ -32,3 +32,7 @@ flutter test
 $env:KAZENLO_TEST_BUNDLE = "$PWD\build\windows\x64\runner\Release"
 flutter test test/core_lifecycle_test.dart
 ```
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).
