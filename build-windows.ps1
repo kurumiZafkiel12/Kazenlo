@@ -5,6 +5,7 @@ param(
   [string]$SigningThumbprint,
   [hashtable]$ApprovedUpdates = @{},
   [switch]$DevTrust,
+  [string]$TimestampServer,
   [switch]$TestSigning,
   [switch]$Offline
 )
@@ -75,7 +76,12 @@ try {
   $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningThumbprint"
   if (!$cert.HasPrivateKey) { throw 'Supply a code signing certificate thumbprint.' }
   function Sign-KazenloBinary([string]$File) {
-    $result = Set-AuthenticodeSignature -FilePath $File -Certificate $cert -HashAlgorithm SHA256
+    $options=@{}
+    if (!$TestSigning) {
+      if (!$TimestampServer -or $cert.Subject -match 'Local Verification|Test Certificate') {throw 'Production signing and timestamp required'}
+      $options.TimestampServer=$TimestampServer
+    }
+    $result = Set-AuthenticodeSignature @options -FilePath $File -Certificate $cert -HashAlgorithm SHA256
     if ($result.SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw "Signing failed: $File" }
   }
   $native = 'native/target/x86_64-pc-windows-msvc/release/kazenlo_native.dll'

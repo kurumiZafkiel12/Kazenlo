@@ -18,6 +18,7 @@ extern "C" __declspec(dllexport) int KazenloDevMode() {
   return 0;
 #endif
 }
+bool readOnlyMode = false;
 static bool accountChanged = false;
 extern "C" __declspec(dllexport) int KazenloAccountChanged() {
   return accountChanged ? 1 : 0;
@@ -242,17 +243,9 @@ bool prepare_trusted_runtime() {
   app = Path(path).parent_path();
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, path))) return false;
   if (app.parent_path() != Path(path) || !protected_path(app)) {
-    const bool signed_files = signed_by_publisher(app / L"Kazenlo.exe") &&
-        signed_by_publisher(app / L"kazenlo_native.dll") &&
-        signed_by_publisher(app / L"AvenRoute.exe");
-    if (!signed_files) {
-      MessageBoxW(nullptr, L"文件被修改或来源不可信。请使用受信任的安装包并移到 Program Files。用户可写目录无法安全提权。",
-                  L"Kazenlo", MB_ICONWARNING);
-      ExitProcess(EXIT_FAILURE);
-    }
-    MessageBoxW(nullptr, L"请将完整目录移到 Program Files 下的受保护目录，或使用安装包。用户可写目录无法安全提权。",
-                L"Kazenlo", MB_ICONWARNING);
-    ExitProcess(EXIT_FAILURE);
+    if (IsUserAnAdmin()) return false;
+    readOnlyMode=true;
+    return true;
   }
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, path))) return false;
   kernel = Path(path) / L"Kazenlo" / L"bin";
@@ -305,9 +298,9 @@ bool prepare_trusted_runtime() {
     auto result=ShellExecuteW(nullptr,L"runas",(app / L"Kazenlo.exe").c_str(),hint.c_str(),app.c_str(),SW_SHOW);
     DWORD error=GetLastError();
     if (reinterpret_cast<INT_PTR>(result)<=32) {
-      MessageBoxW(nullptr,error==ERROR_CANCELLED ? L"已取消管理员授权，Kazenlo 将退出。" :
-          L"管理员授权未完成或已取消，无法启动 Kazenlo。",L"Kazenlo",MB_ICONWARNING);
-      ExitProcess(EXIT_FAILURE);
+      if (error != ERROR_CANCELLED) return false;
+      readOnlyMode=true;
+      return true;
     }
     ExitProcess(0);
   }

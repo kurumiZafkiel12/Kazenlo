@@ -15,6 +15,7 @@ function Test-WindowsImage([IO.FileInfo]$Image) {
   if ($cert -and ($cert.Thumbprint -in $blocked -or $cert.Subject -eq $cert.Issuer -or $cert.Subject -match 'Local Verification|Test Certificate')) {
     throw "Test certificate rejected on $($Image.Name)"
   }
+  if ($Image.Name -in 'AvenRoute.exe','Kazenlo.exe','kazenlo_native.dll' -and !$sig.TimeStamperCertificate) {throw "Missing timestamp for $($Image.Name)"}
   if ($sig.Status -ne 'Valid') {throw "Invalid Windows signature on $($Image.Name): $($sig.Status)"}
 }
 function Test-ReleaseTree([string]$Root,[int]$Depth) {

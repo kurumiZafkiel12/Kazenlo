@@ -72,3 +72,5 @@ py reproduce/verify-anytls.py "$env:KAZENLO_TEST_BUNDLE/AvenRoute.exe"
 py reproduce/overlap.py "$env:KAZENLO_TEST_BUNDLE/AvenRoute.exe"
 dart reproduce/idle.dart "$env:KAZENLO_TEST_BUNDLE/AvenRoute.exe"
 ```
+
+Windows 便携包全功能运行要求正式签名、时间戳、仅管理员可写的一级目录 `C:\Program Files\Kazenlo`。普通用户从 Downloads 启动或取消 UAC 时只能查看未验证的随包清单，禁用内核、TUN、系统代理与更新。受保护位置签名异常仍拒绝运行。
