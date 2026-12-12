@@ -17,7 +17,7 @@ $oldDev = $env:KAZENLO_BUILD_DEV_TRUST
 $env:KAZENLO_BUILD_DEV_TRUST = if ($DevTrust) { 'ON' } else { 'OFF' }
 Push-Location $PSScriptRoot
 try {
-  $coreVersion = '0.1.7'
+  $coreVersion = '0.1.8'
   if (!$CoreExecutable -or $CoreSha256 -notmatch '^[a-fA-F0-9]{64}$') {
     throw "Provide the Windows x64 AvenRoute $coreVersion candidate via -CoreExecutable and -CoreSha256."
   }
