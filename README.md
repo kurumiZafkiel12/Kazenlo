@@ -49,15 +49,21 @@ On GNOME (including Zorin's GNOME desktop), enable **系统代理** in **概览*
 ## Build on Windows x64
 
 ```powershell
-.\build-windows.ps1 -Flutter "<path-to-flutter.bat>"
+.\build-windows.ps1 -Flutter "<path-to-flutter.bat>" -CoreExecutable $exe -CoreSha256 $sha256 -SigningThumbprint $thumbprint
 ```
 
 ## Verify
 
 ```powershell
-cargo test --manifest-path native/Cargo.toml
+New-Item -ItemType Directory -Force vendor
+gh release download v0.1.4 -R kurumiZafkiel12/AvenRoute -p AvenRoute-0.1.4-windows-x86_64.zip -D vendor --skip-existing
+cargo test --locked --manifest-path native/Cargo.toml
 flutter analyze
 flutter test
 $env:KAZENLO_TEST_BUNDLE = "$PWD\build\windows\x64\runner\Release"
-flutter test test/core_lifecycle_test.dart
+flutter test
+py reproduce/smoke.py "$env:KAZENLO_TEST_BUNDLE/avenroute.exe"
+py reproduce/verify-anytls.py "$env:KAZENLO_TEST_BUNDLE/avenroute.exe"
+py reproduce/overlap.py "$env:KAZENLO_TEST_BUNDLE/avenroute.exe"
+dart reproduce/idle.dart "$env:KAZENLO_TEST_BUNDLE/avenroute.exe"
 ```
