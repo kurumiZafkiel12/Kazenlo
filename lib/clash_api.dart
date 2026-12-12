@@ -47,6 +47,20 @@ class ClashApiClient {
   final String baseUrl;
   final String? secret;
 
+  Future<Map<String, dynamic>> rules() async =>
+      await _request('GET', '/rules') as Map<String, dynamic>;
+
+  Future<Map<String, dynamic>> diagnose(
+    String host,
+    int port,
+    bool udp,
+  ) async =>
+      await _request(
+            'GET',
+            '/rules/diagnose?host=${Uri.encodeQueryComponent(host)}&port=$port&network=${udp ? "udp" : "tcp"}',
+          )
+          as Map<String, dynamic>;
+
   Future<Map<String, dynamic>> getConfigs() async {
     final res = await _request('GET', '/configs');
     return (res as Map<String, dynamic>?) ?? {};

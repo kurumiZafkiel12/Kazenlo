@@ -324,8 +324,24 @@ class _ConfigPageState extends State<ConfigPage> {
             indexLabel: '03 / PROFILES',
             detail: '导入配置、编辑规则并应用到内核。',
           ),
-          if (!model.dropReady)
-            const Text('以管理员运行时可能无法从资源管理器拖放，请使用文件选择器。'),
+          if (Platform.isWindows)
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                Text(model.ruleSummary ?? '启动内核后可诊断当前规则'),
+                TextButton(
+                  onPressed: model.canDiagnose
+                      ? () => showDialog<void>(
+                          context: context,
+                          builder: (_) => _RuleDiagnostic(model),
+                        )
+                      : null,
+                  child: const Text('规则诊断'),
+                ),
+              ],
+            ),
+          if (!model.dropReady) const Text('以管理员运行时可能无法从资源管理器拖放，请使用文件选择器。'),
           const SizedBox(height: 18),
           Panel(
             child: Padding(
@@ -1080,4 +1096,67 @@ class _RuleRow extends StatelessWidget {
       ],
     );
   }
+}
+
+class _RuleDiagnostic extends StatefulWidget {
+  const _RuleDiagnostic(this.model);
+  final AppModel model;
+  @override
+  State<_RuleDiagnostic> createState() => _RuleDiagnosticState();
+}
+
+class _RuleDiagnosticState extends State<_RuleDiagnostic> {
+  String host = '', port = '443', result = '';
+  bool udp = false, busy = false;
+  Future<void> check() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      result = await widget.model.diagnose(host, int.tryParse(port) ?? 0, udp);
+    } catch (e) {
+      result = '诊断失败。$e';
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('规则诊断'),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            autofocus: true,
+            enabled: !busy,
+            onChanged: (v) => host = v,
+            onSubmitted: (_) => check(),
+            decoration: const InputDecoration(labelText: '域名或 IP'),
+          ),
+          TextFormField(
+            initialValue: port,
+            enabled: !busy,
+            onChanged: (v) => port = v,
+            decoration: const InputDecoration(labelText: '端口'),
+          ),
+          CheckboxListTile(
+            value: udp,
+            title: const Text('使用 UDP'),
+            onChanged: busy ? null : (v) => setState(() => udp = v == true),
+          ),
+          if (result.isNotEmpty) SelectableText(result),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('关闭'),
+      ),
+      TextButton(
+        onPressed: busy ? null : check,
+        child: Text(busy ? '查询中…' : '查询'),
+      ),
+    ],
+  );
 }

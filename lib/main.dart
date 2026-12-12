@@ -240,26 +240,48 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   static const _drops = MethodChannel('kazenlo/drop');
-  bool _asking=false;
+  bool _asking = false;
   Future<void> _onDrop(MethodCall call) async {
-    if (call.method!='onDrop'|| _asking || widget.model.busy || call.arguments is! String) return;
-    final path=call.arguments as String;
+    if (call.method != 'onDrop' ||
+        _asking ||
+        widget.model.busy ||
+        call.arguments is! String) {
+      return;
+    }
+    final path = call.arguments as String;
     if (!RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path) ||
-        !const ['.yaml','.yml','.toml'].contains(p.extension(path).toLowerCase())) return;
-    _asking=true;
+        !const [
+          '.yaml',
+          '.yml',
+          '.toml',
+        ].contains(p.extension(path).toLowerCase())) {
+      return;
+    }
+    _asking = true;
     try {
-      final accept=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
-        title:const Text('导入配置'),
-        content:Text('确认导入以下本地文件？当前未保存的编辑将被替换。\n$path'),
-        actions:[
-          TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('取消')),
-          TextButton(onPressed:()=>Navigator.pop(context,true),child:const Text('导入')),
-        ],
-      ));
-      if (!mounted || accept!=true) return;
+      final accept = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('导入配置'),
+          content: Text('确认导入以下本地文件？当前未保存的编辑将被替换。\n$path'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('导入'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || accept != true) return;
       await widget.model.importLocalFile(File(path));
       if (mounted) visit(Destination.config);
-    } finally { _asking=false; }
+    } finally {
+      _asking = false;
+    }
   }
 
   @override
@@ -359,8 +381,30 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                       child: FocusTraversalGroup(
                         child: Column(
                           children: [
+                            if (widget.model.ruleWarning
+                                case final String warning)
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      warning,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: Desk.of(context).warn,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => visit(Destination.logs),
+                                    child: const Text('查看详情'),
+                                  ),
+                                ],
+                              ),
                             if (widget.model.accountChanged)
-                              const Text('当前以其他管理员账户运行，系统代理与配置将写入该账户。已禁用自动代理写入。'),
+                              const Text(
+                                '当前以其他管理员账户运行，系统代理与配置将写入该账户。已禁用自动代理写入。',
+                              ),
                             _commandStrip(
                               context,
                               constraints.maxWidth,

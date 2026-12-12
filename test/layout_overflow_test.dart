@@ -46,6 +46,35 @@ void main() {
     debugPrint('100 lines/s: visible=$visible, hidden=0, root=$updates');
   }, skip: !Platform.isWindows || bundle == null);
 
+  testWidgets('inactive rules and elevated import fallback remain accessible', (
+    tester,
+  ) async {
+    late AppModel model;
+    await tester.runAsync(() async {
+      final folder = await Directory.systemTemp.createTemp(
+        'kazenlo-diagnostics-',
+      );
+      model = await AppModel.load(
+        bundledDirectory: bundle,
+        profileDirectory: folder,
+      );
+      model.ruleWarning = '4 条规则未生效：GEOSITE×3、AND×1';
+      model.dropReady = false;
+      addTearDown(() async {
+        model.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await folder.delete(recursive: true);
+      });
+    });
+    await tester.pumpWidget(Kazenlo(model, initialPage: Destination.config));
+    expect(find.textContaining('4 条规则未生效'), findsOneWidget);
+    expect(find.textContaining('请使用文件选择器'), findsOneWidget);
+    expect(find.text('导入本地 YAML / TOML'), findsOneWidget);
+    await tester.tap(find.text('查看详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('复制结果'), findsOneWidget);
+  }, skip: !Platform.isWindows || bundle == null);
+
   testWidgets('zero capture routes display a warning', (tester) async {
     late AppModel model;
     await tester.runAsync(() async {

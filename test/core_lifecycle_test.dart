@@ -60,6 +60,30 @@ void main() {
         restored.dispose();
       }
 
+      model.replace(
+        Profile('规则检查', '''
+mixed-port: 0
+mode: rule
+rules:
+  - GEOSITE,cn,DIRECT
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+  - MATCH,DIRECT
+'''),
+      );
+      await model.apply();
+      expect(model.applyFailure, isNull);
+      expect(model.ruleWarning, contains('GEOSITE×1'));
+      expect(
+        model.history.any((l) => l.text.contains('GEOSITE,cn,DIRECT')),
+        isTrue,
+      );
+      await model.toggleCore();
+      expect(
+        await model.diagnose('example.invalid', 443, true),
+        contains('第 2 条 → REJECT'),
+      );
+      await model.toggleCore();
+
       final working = Profile('合格配置', config(0));
       model.replace(working);
       await model.apply();

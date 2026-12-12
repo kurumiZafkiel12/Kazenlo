@@ -124,7 +124,9 @@ class AppModel extends ChangeNotifier {
   bool get unapplied => draft != applied;
   bool get running => core.phase == CorePhase.running;
   bool get supportsSystemProxy =>
-      (Platform.isWindows && !accountChanged) || Platform.isAndroid || _linuxProxyAvailable;
+      (Platform.isWindows && !accountChanged) ||
+      Platform.isAndroid ||
+      _linuxProxyAvailable;
   bool get supportsTun => Platform.isWindows;
   bool get supportsCoreUpdates => Platform.isWindows && !development;
   String? get manualHttpProxy => running ? core.systemProxyAddress : null;
@@ -196,7 +198,7 @@ class AppModel extends ChangeNotifier {
     return File(p.join(bin, 'avenroute')).absolute;
   }
 
-  bool dropReady=true;
+  bool dropReady = true;
   bool accountChanged = false;
   bool development = false;
   String? _protectedBin;
@@ -204,12 +206,19 @@ class AppModel extends ChangeNotifier {
   String? routeWarning;
   static String? journalWarning(String text, bool Function(int) dead) {
     try {
-      final record=jsonDecode(text) as Map;
-      final owner=record['pid'] as int;
-      final routes=record['routes'] as List;
-      if (owner<=0 || owner>0xffffffff || record['guid'] is! String ||
-          record['index'] is! int || record['name'] is! String ||
-          record['timestamp'] is! int || routes.any((r)=>r is! Map || r['prefix'] is! String || r['next_hop'] is! String)) {
+      final record = jsonDecode(text) as Map;
+      final owner = record['pid'] as int;
+      final routes = record['routes'] as List;
+      if (owner <= 0 ||
+          owner > 0xffffffff ||
+          record['guid'] is! String ||
+          record['index'] is! int ||
+          record['name'] is! String ||
+          record['timestamp'] is! int ||
+          routes.any(
+            (r) =>
+                r is! Map || r['prefix'] is! String || r['next_hop'] is! String,
+          )) {
         return '记录损坏';
       }
       return dead(owner) ? '检测到 ${routes.length} 条可能残留的 TUN 路由' : null;
@@ -227,7 +236,10 @@ class AppModel extends ChangeNotifier {
     staleRoutes = false;
     routeWarning = null;
     if (await journal.exists()) {
-      routeWarning = journalWarning(await journal.readAsString(), journalOwnerDead);
+      routeWarning = journalWarning(
+        await journal.readAsString(),
+        journalOwnerDead,
+      );
       staleRoutes = routeWarning != null;
       return;
     }
@@ -255,9 +267,11 @@ class AppModel extends ChangeNotifier {
       '--recover-tun',
       if (routeWarning == '记录损坏') '--force',
     ]);
-    final message=result.stdout.toString().trim();
+    final message = result.stdout.toString().trim();
     _log(LogSource.system, message);
-    if (result.stderr.toString().trim().isNotEmpty) _log(LogSource.system, result.stderr.toString().trim());
+    if (result.stderr.toString().trim().isNotEmpty) {
+      _log(LogSource.system, result.stderr.toString().trim());
+    }
     if (result.exitCode != 0) {
       throw FormatException('TUN 恢复失败：$message');
     }
@@ -300,7 +314,9 @@ class AppModel extends ChangeNotifier {
       data = profileDirectory ?? Directory(paths['filesDir']!);
     } else {
       bin = bundledDirectory ?? p.dirname(Platform.resolvedExecutable);
-      final override = dev ? p.join(bin, 'dev-profile') : Platform.environment['KAZENLO_DATA_DIR'];
+      final override = dev
+          ? p.join(bin, 'dev-profile')
+          : Platform.environment['KAZENLO_DATA_DIR'];
       final portable = File(p.join(bin, 'portable.enabled')).existsSync();
       data =
           profileDirectory ??
@@ -388,7 +404,11 @@ class AppModel extends ChangeNotifier {
         final applied = Profile.fromJson(json['applied'] as Map);
         final mode = ThemeMode.values.byName(json['theme'] as String);
         final version = json['version'];
-        final approved = secure && version is String && version != bundledVersion && verifyUpdate(version);
+        final approved =
+            secure &&
+            version is String &&
+            version != bundledVersion &&
+            verifyUpdate(version);
         if (Platform.isWindows && version != bundledVersion && !approved) {
           model._log(LogSource.system, '已忽略未登记的内核版本，使用随包版本。');
         }
@@ -1403,6 +1423,10 @@ class AppModel extends ChangeNotifier {
         );
       }
     }
+    if (Platform.isWindows && parsed.externalController == null) {
+      updated = 'external-controller: 127.0.0.1:0\n$updated';
+      parsed = ParsedConfig.fromMap(native.parse(updated));
+    }
     if (parsed.externalController != null) {
       final ctrl = parsed.externalController!.trim();
       final colonIdx = ctrl.lastIndexOf(':');
@@ -1446,6 +1470,53 @@ class AppModel extends ChangeNotifier {
     return updated;
   }
 
+  String? ruleWarning;
+  String? ruleSummary;
+  bool get canDiagnose => Platform.isWindows && running && core.apiUrl != null;
+  Future<String> diagnose(String host, int port, bool udp) async {
+    final client = _api;
+    if (client == null || host.trim().isEmpty || port < 1 || port > 65535) {
+      throw const FormatException('请启动内核并输入域名或 IP 和有效端口。');
+    }
+    final result = await client.diagnose(host.trim(), port, udp);
+    final index = result['index'];
+    return index == 0
+        ? '默认策略 → ${result["target"]}'
+        : '第 $index 条 → ${result["target"]}';
+  }
+
+  Future<void> _inspectRules() async {
+    ruleWarning = null;
+    ruleSummary = null;
+    final client = _api;
+    if (!Platform.isWindows || client == null) return;
+    try {
+      final report = await client.rules();
+      final rows = report['rules'] as List;
+      final counts = <String, int>{};
+      for (final row in rows.where((r) => r['active'] == false)) {
+        final type = row['type'].toString();
+        counts[type] = (counts[type] ?? 0) + 1;
+        _log(
+          LogSource.system,
+          '规则 #${row["index"]} 未生效 · ${row["reason"]}\n${row["raw"]}',
+        );
+      }
+      ruleSummary =
+          '共 ${report["total"]} 条规则 · 已生效 ${report["active"]} · 未生效 ${report["inactive"]}';
+      _log(LogSource.system, ruleSummary!);
+      if (counts.isNotEmpty) {
+        final reasons = (report['reasons'] as Map).keys.join('、');
+        ruleWarning =
+            '${report["inactive"]} 条规则未生效：${counts.entries.map((e) => "${e.key}×${e.value}").join("、")}（$reasons）';
+      }
+    } catch (e) {
+      ruleWarning = '未能读取规则体检结果';
+      _log(LogSource.system, '$ruleWarning：$e');
+    }
+    notifyListeners();
+  }
+
   Future<void> _launch(Profile profile, String version) async {
     var parsed = ParsedConfig.fromMap(native.parse(profile.text));
     _activeSecret = parsed.secret;
@@ -1463,6 +1534,9 @@ class AppModel extends ChangeNotifier {
         }
       } else {
         launchText = await _prepareYamlForLaunch(launchText, parsed);
+        if (Platform.isWindows) {
+          parsed = ParsedConfig.fromMap(native.parse(launchText));
+        }
       }
     }
     routeMode = parsed.mode;
@@ -1486,6 +1560,7 @@ class AppModel extends ChangeNotifier {
             ? _windowsTunOverride
             : null,
       );
+      if (Platform.isWindows) await _inspectRules();
     } finally {
       try {
         for (var retry = 0; retry < 4; retry++) {
@@ -1636,7 +1711,8 @@ class AppModel extends ChangeNotifier {
       final result = await NativeCore.stage(current, _protectedBin ?? bin);
       if (version != current) return;
       if (result['available'] == true) {
-        if (_protectedBin != null && !verifyUpdate(result['version'] as String)) {
+        if (_protectedBin != null &&
+            !verifyUpdate(result['version'] as String)) {
           throw const FormatException('文件被修改或来源不可信。');
         }
         update = CoreRelease(
