@@ -260,9 +260,16 @@ bool prepare_trusted_runtime() {
   DWORD size = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
   if (!size || size == ARRAYSIZE(path)) return false;
   app = Path(path).parent_path();
+  HANDLE token;
+  TOKEN_ELEVATION elevation{};
+  DWORD length=0;
+  if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return false;
+  BOOL ok=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&length);
+  CloseHandle(token);
+  if (!ok) return false;
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, path))) return false;
   if (app.parent_path() != Path(path) || !protected_path(app)) {
-    if (IsUserAnAdmin()) return false;
+    if (elevation.TokenIsElevated) return false;
     readOnlyMode=true;
     return true;
   }
@@ -301,14 +308,8 @@ bool prepare_trusted_runtime() {
   if (present && !verify_integrity(kernel,legacy ? L"avenroute.exe" : L"AvenRoute.exe")) return false;
   const bool replace = !present || legacy || !matches_pin(kernel);
   if (!replace && (!hadManifest || !matches(manifest,kManifest,false))) return false;
-  HANDLE token;
-  TOKEN_ELEVATION elevation{};
-  DWORD length=0;
-  if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return false;
-  BOOL ok=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&length);
-  CloseHandle(token);
   const wchar_t* sid=KazenloUserSid();
-  if (!ok || !sid) return false;
+  if (!sid) return false;
   if (!elevation.TokenIsElevated) {
     // UAC may rebuild the environment for another user. Carry the display hint
     // as an argument too. Neither value grants any privilege.

@@ -5,6 +5,7 @@ param(
   [string]$SigningThumbprint,
   [hashtable]$ApprovedUpdates = @{},
   [switch]$DevTrust,
+  [switch]$MigrationDebug,
   [string]$UpdatePublicKey,
   [string]$TimestampServer,
   [switch]$TestSigning,
@@ -67,6 +68,7 @@ try {
   & cmd.exe /d /c $cmd
   if ($LASTEXITCODE -ne 0) { throw "Rust 构建失败（$LASTEXITCODE）。" }
 
+  if ($MigrationDebug -and $DevTrust) {throw 'Migration requires normal trust checks'}
   if ($DevTrust) {
     '{"development":true}' | Set-Content vendor/kernel-manifest.json -Encoding ascii
     $flags = if ($Offline) { @('--offline') } else { @() }
@@ -117,6 +119,12 @@ try {
   $pubFlags = if ($Offline) { @('--offline') } else { @() }
   & $Flutter --no-version-check pub get @pubFlags
   if ($LASTEXITCODE -ne 0) { throw "Flutter 依赖准备失败（$LASTEXITCODE）。" }
+  if ($MigrationDebug) {
+    & $Flutter --no-version-check build windows --debug --no-pub
+    if ($LASTEXITCODE) {throw 'Debug migration build failed'}
+    Sign-KazenloBinary 'build/windows/x64/runner/Debug/Kazenlo.exe'
+    return
+  }
   & $Flutter --no-version-check build windows --release --no-pub
   if ($LASTEXITCODE -ne 0) { throw "Flutter Windows 构建失败（$LASTEXITCODE）。" }
   if (!(Select-String -Path 'build/windows/x64/CMakeCache.txt' -Pattern '^KAZENLO_DEV_TRUST:BOOL=OFF$')) {
