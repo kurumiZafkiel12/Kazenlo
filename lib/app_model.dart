@@ -137,7 +137,7 @@ class AppModel extends ChangeNotifier {
   String get tunStatus {
     final count = core.tunRouteCount;
     return count != null && count > 0
-        ? 'TUN 已接管 $count 个配置网段。'
+        ? 'TUN 已接管 $count 个配置网段。仅 IP-CIDR 类 DIRECT 规则可静态检查冲突。'
         : '适配器就绪，但未接管任何网段（当前仅接管 tun.route-address 列出的 CIDR）';
   }
 
