@@ -44,6 +44,7 @@ english.UninstallApp=Uninstall %1
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
+; ProgramData files are retained for the runner's verified transaction.
 Type: files; Name: "{app}\AvenRoute.exe"
 
 [Files]

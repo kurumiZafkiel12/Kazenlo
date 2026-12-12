@@ -96,6 +96,7 @@ bool matches(const Path& path, const wchar_t* digest, bool pe = true) {
         nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
     input.seekg(0);
   }
+  if (!digest) return pe;
   HCRYPTPROV provider{};
   HCRYPTHASH hash{};
   if (!CryptAcquireContextW(&provider, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return false;
@@ -173,13 +174,20 @@ bool exact_name(const Path& dir, const wchar_t* expected) {
   return !ec && matches_found == 1;
 }
 
-bool verify(const Path& dir, const wchar_t* digest = kCore) {
-  auto exe = dir / L"AvenRoute.exe";
-  auto dll = dir / L"wintun.dll";
-  if (!exact_name(dir, L"AvenRoute.exe")) return false;
-  fwprintf(stderr, L"[trust] verifying %ls\n", exe.c_str());
-  return protected_path(dir) && protected_path(exe) && protected_path(dll) &&
-      matches(exe, digest) && matches(dll, kDriver) && signed_by_publisher(exe);
+bool verify_integrity(const Path& dir, const wchar_t* name=L"AvenRoute.exe") {
+  auto exe=dir/name;
+  auto dll=dir/L"wintun.dll";
+  return protected_path(dir) && exact_name(dir,name) && protected_path(exe) &&
+      protected_path(dll) && matches(dll,kDriver) && matches(exe,nullptr) &&
+      signed_by_publisher(exe);
+}
+
+bool matches_pin(const Path& dir,const wchar_t* digest=kCore) {
+  return matches(dir/L"AvenRoute.exe",digest,false);
+}
+
+bool verify(const Path& dir,const wchar_t* digest=kCore) {
+  return verify_integrity(dir) && matches_pin(dir,digest);
 }
 
 bool check_app() {
@@ -248,6 +256,14 @@ bool prepare_trusted_runtime() {
   }
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, path))) return false;
   kernel = Path(path) / L"Kazenlo" / L"bin";
+#ifdef _DEBUG
+  DWORD count = GetEnvironmentVariableW(L"KAZENLO_PROTECTED_DIR", path, ARRAYSIZE(path));
+  if (count >= ARRAYSIZE(path)) return false;
+  if (count) {
+    if (!Path(path).is_absolute()) return false;
+    kernel = Path(path) / L"bin";
+  }
+#endif
   if (!check_app() || !verify(app)) return false;
   std::error_code ec;
   // Include Flutter's AOT data, static DLL dependencies and nested directories.
@@ -258,17 +274,21 @@ bool prepare_trusted_runtime() {
   if (ec) return false;
   bool installed = std::filesystem::exists(kernel, ec);
   if (ec || (installed && (!protected_path(kernel.parent_path()) || !protected_path(kernel)))) return false;
+  if (ec || (std::filesystem::exists(kernel.parent_path(),ec) && !protected_path(kernel.parent_path())) || ec) return false;
   const bool legacy = installed && exact_name(kernel, L"avenroute.exe");
-  const auto old = kernel / L"avenroute.exe";
-  const auto backup = kernel / L"avenroute.exe.legacy";
+  const auto old = kernel / (legacy ? L"avenroute.exe" : L"AvenRoute.exe");
+  const auto backup = kernel / L"AvenRoute.exe.legacy";
   const auto manifest = kernel.parent_path() / L"kernel-manifest.json";
-  if (installed && (std::filesystem::exists(backup, ec) || ec)) return false;
-  if (legacy) {
-    // Never execute an old image. Require trusted ownership and publisher before UAC.
-    if (!protected_path(old) || !signed_by_publisher(old) ||
-        !protected_path(kernel / L"wintun.dll") || !matches(kernel / L"wintun.dll", kDriver)) return false;
-  } else if (installed && (!verify(kernel) || !protected_path(manifest) ||
-             !matches(manifest, kManifest, false))) return false;
+  const auto saved = kernel.parent_path() / L"kernel-manifest.previous";
+  const bool present = std::filesystem::exists(old,ec);
+  if (ec) return false;
+  const bool hadManifest = std::filesystem::exists(manifest,ec);
+  if (ec || (hadManifest && !protected_path(manifest))) return false;
+  if (installed && (std::filesystem::exists(backup,ec) || ec ||
+                    std::filesystem::exists(saved,ec) || ec)) return false;
+  if (present && !verify_integrity(kernel,legacy ? L"avenroute.exe" : L"AvenRoute.exe")) return false;
+  const bool replace = !present || legacy || !matches_pin(kernel);
+  if (!replace && (!hadManifest || !matches(manifest,kManifest,false))) return false;
   HANDLE token;
   TOKEN_ELEVATION elevation{};
   DWORD length=0;
@@ -304,27 +324,30 @@ bool prepare_trusted_runtime() {
   LocalFree(argv);
   accountChanged=!origin.empty() && origin!=sid;
   SetEnvironmentVariableW(L"KAZENLO_LAUNCH_SID",nullptr);
-  if (!installed) {
-    if (!ensure_directory(kernel.parent_path()) || !ensure_directory(kernel)) return false;
-    for (auto file : {L"AvenRoute.exe", L"wintun.dll"}) {
-      if (!CopyFileW((app / file).c_str(), (kernel / file).c_str(), TRUE)) return false;
-    }
-  }
-  if (legacy && !MoveFileW(old.c_str(), backup.c_str())) return false;
-  if (!installed || legacy) {
-    auto current = kernel / L"AvenRoute.exe";
-    bool copied = !legacy || CopyFileW((app / L"AvenRoute.exe").c_str(), current.c_str(), TRUE);
-    if (!copied || !verify(kernel) ||
-        !CopyFileW((app / L"kernel-manifest.json").c_str(), manifest.c_str(), TRUE) ||
-        !protected_path(manifest) || !matches(manifest, kManifest, false)) {
-      if (legacy) {
-        if (copied) DeleteFileW(current.c_str());
-        MoveFileW(backup.c_str(), old.c_str());
-      }
-      MessageBoxW(nullptr,L"内核迁移失败，请检查受保护目录并修复安装。",L"Kazenlo",MB_ICONERROR);
+  if (replace) {
+    if (!ensure_directory(kernel.parent_path()) || !ensure_directory(kernel) ||
+        !verify(app) || !check_app()) return false;
+    const auto driver=kernel/L"wintun.dll";
+    if (!std::filesystem::exists(driver,ec) &&
+        (ec || !CopyFileW((app/L"wintun.dll").c_str(),driver.c_str(),TRUE))) return false;
+    if (!protected_path(driver) || !matches(driver,kDriver)) return false;
+    if (present && !MoveFileW(old.c_str(),backup.c_str())) return false;
+    if (hadManifest && !MoveFileW(manifest.c_str(),saved.c_str())) {
+      if (present) MoveFileW(backup.c_str(),old.c_str());
       return false;
     }
-    if (legacy && !DeleteFileW(backup.c_str())) return false;
+    auto current=kernel/L"AvenRoute.exe";
+    bool copied=CopyFileW((app/L"AvenRoute.exe").c_str(),current.c_str(),TRUE)!=FALSE;
+    bool wrote=copied && CopyFileW((app/L"kernel-manifest.json").c_str(),manifest.c_str(),TRUE);
+    if (!wrote || !KazenloVerifyKernel()) {
+      if (wrote) DeleteFileW(manifest.c_str());
+      if (copied) DeleteFileW(current.c_str());
+      if (present) MoveFileW(backup.c_str(),old.c_str());
+      if (hadManifest) MoveFileW(saved.c_str(),manifest.c_str());
+      return false;
+    }
+    if (present && !DeleteFileW(backup.c_str())) return false;
+    if (hadManifest && !DeleteFileW(saved.c_str())) return false;
   }
   return KazenloVerifyKernel() != nullptr;
 }

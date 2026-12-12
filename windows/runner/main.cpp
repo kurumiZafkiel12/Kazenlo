@@ -9,6 +9,11 @@ bool prepare_trusted_runtime();
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+#ifdef _DEBUG
+  if (wcscmp(command_line, L"--test-protected-migration")==0) {
+    return prepare_trusted_runtime() ? EXIT_SUCCESS : EXIT_FAILURE;
+  }
+#endif
   if (!prepare_trusted_runtime()) {
     MessageBoxW(nullptr, L"文件被修改或来源不可信，请检查签名和安装位置。", L"Kazenlo", MB_ICONERROR);
     return EXIT_FAILURE;
