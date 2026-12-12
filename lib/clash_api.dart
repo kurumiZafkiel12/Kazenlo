@@ -127,6 +127,9 @@ class ClashApiClient {
   }) async {
     final uri = Uri.parse('$baseUrl$path');
     final req = await _client.openUrl(method, uri).timeout(timeout);
+    if (method == 'GET' && path == '/connections') {
+      req.headers.set('X-Kazenlo-Poll', '1');
+    }
     if (secret != null && secret!.isNotEmpty) {
       req.headers.set('Authorization', 'Bearer $secret');
     }
