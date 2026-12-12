@@ -126,8 +126,10 @@ endif()
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/wintun/LICENSE.txt"
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" RENAME WINTUN-LICENSE.txt COMPONENT Runtime)
 
+cmake_policy(SET CMP0087 NEW)
+install(CODE "set(kernel_dir \"$<TARGET_FILE_DIR:${BINARY_NAME}>\")" COMPONENT Runtime)
 install(CODE [[
-  file(GLOB entries RELATIVE "${CMAKE_INSTALL_PREFIX}" "${CMAKE_INSTALL_PREFIX}/*")
+  file(GLOB entries RELATIVE "${kernel_dir}" "${kernel_dir}/*")
   set(count 0)
   foreach(entry IN LISTS entries)
     string(TOLOWER "${entry}" lower)
