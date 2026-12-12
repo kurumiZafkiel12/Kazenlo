@@ -24,7 +24,7 @@ tun:
 
 Use proxy rules for the captured destinations. Keep proxy servers, bootstrap DNS and DIRECT destinations outside the capture ranges so the core can reach them using the physical network. With an empty list, Kazenlo reports adapter readiness. Capture routes are installed in the Windows active store and removed on orderly stop. Default and split-default routes are rejected.
 
-To build the Windows candidate from source, build AvenRoute v0.1.8 for x64 with the MSVC toolchain. Run `build-windows.ps1 -CoreExecutable <path-to-AvenRoute.exe> -CoreSha256 <sha256> -SigningThumbprint <code-signing-certificate-thumbprint>` from the Kazenlo source tree. The script verifies version and checksum and bundles the official Wintun DLL.
+To build the Windows candidate from source, build AvenRoute v0.1.8 for x64 with the MSVC toolchain. Run `build-windows.ps1 -CoreExecutable <path-to-AvenRoute.exe> -CoreSha256 <sha256> -SigningThumbprint <code-signing-certificate-thumbprint> -UpdatePublicKey <base64-ed25519-public-key> -TimestampServer <timestamp-url>` from the Kazenlo source tree. The script verifies version and checksum and bundles the official Wintun DLL.
 
 ## Linux x64
 
