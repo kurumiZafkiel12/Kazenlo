@@ -12,6 +12,7 @@ import 'clash_api.dart';
 import 'config.dart';
 import 'core_process.dart';
 import 'native.dart';
+import 'windows_guard.dart';
 import 'subscription_fetcher.dart';
 
 class CoreRelease {
@@ -39,16 +40,6 @@ class AppModel extends ChangeNotifier {
 
   static const baseline = '0.1.1';
   static const linuxBaseline = '0.1.4';
-  static bool _olderVersion(String current, String baseline) {
-    final currentParts = current.split('.').map(BigInt.parse).toList();
-    final baselineParts = baseline.split('.').map(BigInt.parse).toList();
-    for (var i = 0; i < baselineParts.length; i++) {
-      final result = currentParts[i].compareTo(baselineParts[i]);
-      if (result != 0) return result < 0;
-    }
-    return false;
-  }
-
   static const windowsBaseline = '0.1.5';
   static String get bundledVersion => Platform.isLinux
       ? linuxBaseline
@@ -176,11 +167,14 @@ class AppModel extends ChangeNotifier {
     if (Platform.isAndroid) {
       return File(p.join(bin, 'libavenroute.so'));
     }
-    final exeName = Platform.isWindows ? 'avenroute.exe' : 'avenroute';
-    return version == bundledVersion || Platform.isLinux
-        ? File(p.join(bin, exeName)).absolute
-        : File(p.join(data.path, 'kernels', version, exeName));
+    if (Platform.isWindows) {
+      if (version != bundledVersion) throw const FormatException('内核版本与预期不符，未登记该版本。');
+      return File(p.join(_protectedBin ?? bin, 'avenroute.exe'));
+    }
+    return File(p.join(bin, 'avenroute')).absolute;
   }
+
+  String? _protectedBin;
 
   static String _linuxDataHome() {
     final xdg = Platform.environment['XDG_DATA_HOME'];
@@ -203,6 +197,8 @@ class AppModel extends ChangeNotifier {
     String? bundledDirectory,
     Directory? profileDirectory,
   }) async {
+    final secure = Platform.isWindows && bundledDirectory == null;
+    final protectedBin = secure ? await verifyKernel() : null;
     final native = NativeCore(bundledDirectory: bundledDirectory);
     final jobError = native.installJob();
     if (jobError != 0) throw StateError('无法创建 Windows 进程清理任务（$jobError）。');
@@ -275,6 +271,7 @@ class AppModel extends ChangeNotifier {
       exampleToml,
       instance,
     );
+    model._protectedBin = protectedBin;
     final settings = model._settings;
     if (await settings.exists()) {
       try {
@@ -283,9 +280,9 @@ class AppModel extends ChangeNotifier {
         final saved = Profile.fromJson(json['saved'] as Map);
         final applied = Profile.fromJson(json['applied'] as Map);
         final mode = ThemeMode.values.byName(json['theme'] as String);
-        final version = json['version'] as String;
-        if (!RegExp(r'^\d+\.\d+\.\d+$').hasMatch(version)) {
-          throw const FormatException('内核版本格式无效。');
+        final version = json['version'];
+        if (Platform.isWindows && version != bundledVersion) {
+          model._log(LogSource.system, '已忽略未登记的内核版本，使用随包版本。');
         }
         model.saved = model.draft = saved;
         model.applied = applied;
@@ -302,17 +299,7 @@ class AppModel extends ChangeNotifier {
             (k, v) => MapEntry(k.toString(), v.toString()),
           );
         }
-        if (Platform.isLinux) {
-          model.version = bundledVersion;
-        } else if (Platform.isWindows &&
-            _olderVersion(version, bundledVersion)) {
-          model.version = bundledVersion;
-        } else if (await model._executable(version).exists()) {
-          model.version = version;
-        } else {
-          model.version = bundledVersion;
-          model.applyFailure = '已切换至随附内核 v$bundledVersion（旧版本 $version 未找到）。';
-        }
+        model.version = bundledVersion;
       } catch (error) {
         final backup =
             'settings-invalid-${DateTime.now().millisecondsSinceEpoch}.json';
@@ -1368,15 +1355,7 @@ class AppModel extends ChangeNotifier {
     }
     try {
       final executable = _executable(version);
-      if (Platform.isWindows && executable.parent.path != bin) {
-        final driver = File(p.join(bin, 'wintun.dll'));
-        final installed = File(p.join(executable.parent.path, 'wintun.dll'));
-        if (await executable.exists() &&
-            !await installed.exists() &&
-            await driver.exists()) {
-          await driver.copy(installed.path);
-        }
-      }
+      if (_protectedBin != null) await verifyKernel();
       await core.launch(
         executable,
         snapshot,
@@ -1517,7 +1496,7 @@ class AppModel extends ChangeNotifier {
     try {
       final result = await NativeCore.stage(
         current,
-        p.join(data.path, 'kernels'),
+        _protectedBin ?? bin,
       );
       if (version != current) return;
       if (result['available'] == true) {
