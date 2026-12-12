@@ -66,3 +66,69 @@ if len(sys.argv) == 5:
     check(sanitized, [], 4)
     check(sanitized, [], 3, [country])
     check(sanitized, [], 0, [sites, country])
+
+def wire_matrix():
+    import socketserver
+    import threading
+    from queue import Queue
+    from smoke import http_request, connect
+
+    hits = Queue()
+
+    class Marker(socketserver.StreamRequestHandler):
+        def handle(self):
+            hits.put(self.rfile.readline().split()[1].decode())
+            while self.rfile.readline() not in (b'', b'\r\n'):
+                pass
+            self.wfile.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+
+    class Direct(socketserver.BaseRequestHandler):
+        def handle(self):
+            hits.put('DIRECT')
+            self.request.settimeout(5)
+            self.request.recv(1)
+
+    with socketserver.ThreadingTCPServer(('127.0.0.1', 0), Marker) as marker, \
+         socketserver.ThreadingTCPServer(('127.0.0.1', 0), Direct) as direct, \
+         tempfile.TemporaryDirectory() as tmp:
+        for server in (marker, direct):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        path = Path(tmp) / 'wire.yaml'
+        path.write_text(r'''mixed-port: 0
+mode: rule
+proxies:
+  - {name: Proxy, type: http, server: 127.0.0.1, port: PORT}
+rules:
+  - DOMAIN,exact.invalid,REJECT
+  - DOMAIN,localhost,DIRECT
+  - DOMAIN-SUFFIX,localhost,Proxy
+  - DOMAIN-SUFFIX,suffix.invalid,Proxy
+  - DOMAIN-KEYWORD,magic,Proxy
+  - DOMAIN-REGEX,^regex[0-9]+\.invalid$,Proxy
+  - IP-CIDR,203.0.113.0/24,REJECT,no-resolve
+  - IP-CIDR6,2001:db8::/32,REJECT,no-resolve
+  - DST-PORT,8443,Proxy
+  - MATCH,DIRECT
+'''.replace('port: PORT', 'port: '+str(marker.server_address[1])))
+        with subprocess.Popen([exe, path], cwd=tmp, stdout=subprocess.PIPE, text=True) as proc:
+            try:
+                assert proc.stdout.readline().startswith('AvenRoute ')
+                mixed = proc.stdout.readline()
+                assert mixed.startswith('MIXED '), mixed
+                proxy = ('127.0.0.1', int(mixed.rsplit(':', 1)[1]))
+                for host in ('exact.invalid', '203.0.113.5', '[2001:db8::1]'):
+                    http_request(proxy, connect(host, 80), 403)
+                for host, port in [('a.b.suffix.invalid',80), ('magic.invalid',80),
+                                   ('regex42.invalid',80), ('port.invalid',8443)]:
+                    http_request(proxy, connect(host, port), 200)
+                    assert hits.get(timeout=5) == f'{host}:{port}'
+                for host in ('127.0.0.1', 'localhost'):
+                    http_request(proxy, connect(host, direct.server_address[1]), 200)
+                    assert hits.get(timeout=5) == 'DIRECT'
+                print('PASS: 9/9 live CONNECT routes')
+            finally:
+                proc.terminate()
+                marker.shutdown()
+                direct.shutdown()
+
+wire_matrix()
