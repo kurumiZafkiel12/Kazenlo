@@ -20,32 +20,57 @@ Future<void> main([List<String> args = const []]) async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     if (Platform.isWindows && args.contains('--readonly')) {
-      final manifest = File(p.join(p.dirname(Platform.resolvedExecutable), 'kernel-manifest.json'));
+      final manifest = File(
+        p.join(p.dirname(Platform.resolvedExecutable), 'kernel-manifest.json'),
+      );
       String details = '未找到随包清单。';
       if (await manifest.exists() && await manifest.length() <= 65536) {
         details = await manifest.readAsString();
       }
-      runApp(MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: Desk.theme(Brightness.light),
-        darkTheme: Desk.theme(Brightness.dark),
-        home: Scaffold(body: SafeArea(child: ListView(padding: const EdgeInsets.all(32), children: [
-          const Text('Kazenlo  /  概览', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 24),
-          const Notice(title: '只读模式', message: r'当前位置无法安全提权，或管理员授权已取消。请将正式签名的完整安装包放在仅管理员可写的 C:\Program Files\Kazenlo，重新启动并授权。'),
-          const SizedBox(height: 20),
-          const Wrap(spacing: 12, runSpacing: 8, children: [
-            FilledButton(onPressed: null, child: Text('启动内核')),
-            OutlinedButton(onPressed: null, child: Text('TUN')),
-            OutlinedButton(onPressed: null, child: Text('系统代理')),
-            OutlinedButton(onPressed: null, child: Text('内核更新')),
-          ]),
-          const SizedBox(height: 28),
-          const Text('随包清单（未验证）'),
-          const SizedBox(height: 12),
-          SelectableText(details, style: const TextStyle(fontFamily: 'Consolas')),
-        ]))),
-      ));
+      runApp(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: Desk.theme(Brightness.light),
+          darkTheme: Desk.theme(Brightness.dark),
+          home: Scaffold(
+            body: SafeArea(
+              child: ListView(
+                padding: const EdgeInsets.all(32),
+                children: [
+                  const Text(
+                    'Kazenlo  /  概览',
+                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 24),
+                  const Notice(
+                    title: '只读模式',
+                    message:
+                        r'当前位置无法安全提权，或管理员授权已取消。请将正式签名的完整安装包放在仅管理员可写的 C:\Program Files\Kazenlo，重新启动并授权。',
+                  ),
+                  const SizedBox(height: 20),
+                  const Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton(onPressed: null, child: Text('启动内核')),
+                      OutlinedButton(onPressed: null, child: Text('TUN')),
+                      OutlinedButton(onPressed: null, child: Text('系统代理')),
+                      OutlinedButton(onPressed: null, child: Text('内核更新')),
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+                  const Text('随包清单（未验证）'),
+                  const SizedBox(height: 12),
+                  SelectableText(
+                    details,
+                    style: const TextStyle(fontFamily: 'Consolas'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
       return;
     }
     final model = await AppModel.load();
