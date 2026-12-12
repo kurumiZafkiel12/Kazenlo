@@ -246,7 +246,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   void _updateRuntimePolling() {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    widget.model.logsVisible = destination == Destination.logs &&
+    widget.model.logsVisible =
+        destination == Destination.logs &&
         (lifecycle == null || lifecycle == AppLifecycleState.resumed);
     widget.model.setRuntimePolling(
       (destination == Destination.overview ||
@@ -362,7 +363,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                             visit,
                                           ),
                                           Destination.logs => ListenableBuilder(
-                                            listenable: widget.model.logRevision,
+                                            listenable:
+                                                widget.model.logRevision,
                                             builder: (context, _) => LogsPage(
                                               widget.model,
                                               active: destination == page,

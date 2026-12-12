@@ -40,6 +40,10 @@ class ProxiesPayload {
 class ClashApiClient {
   ClashApiClient(this.baseUrl, {this.secret});
 
+  final HttpClient _client = HttpClient()..findProxy = (_) => 'DIRECT';
+
+  void dispose() => _client.close(force: true);
+
   final String baseUrl;
   final String? secret;
 
@@ -121,38 +125,32 @@ class ClashApiClient {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 4),
   }) async {
-    final client = HttpClient()..connectionTimeout = timeout;
-    client.findProxy = (_) => 'DIRECT';
-    try {
-      final uri = Uri.parse('$baseUrl$path');
-      final req = await client.openUrl(method, uri).timeout(timeout);
-      if (secret != null && secret!.isNotEmpty) {
-        req.headers.set('Authorization', 'Bearer $secret');
-      }
-      if (body != null) {
-        final payload = utf8.encode(jsonEncode(body));
-        req.headers.contentType = ContentType.json;
-        req.contentLength = payload.length;
-        req.add(payload);
-      }
-      final resp = await req.close().timeout(timeout);
-      final raw = await resp.transform(utf8.decoder).join().timeout(timeout);
-      if (resp.statusCode >= 400) {
-        String detail = raw.trim();
-        try {
-          final parsed = jsonDecode(raw);
-          if (parsed is Map && parsed['message'] is String) {
-            detail = (parsed['message'] as String).trim();
-          }
-        } catch (_) {}
-        throw FormatException(
-          detail.isNotEmpty ? detail : 'Clash API HTTP ${resp.statusCode}',
-        );
-      }
-      if (raw.trim().isEmpty) return null;
-      return jsonDecode(raw);
-    } finally {
-      client.close(force: true);
+    final uri = Uri.parse('$baseUrl$path');
+    final req = await _client.openUrl(method, uri).timeout(timeout);
+    if (secret != null && secret!.isNotEmpty) {
+      req.headers.set('Authorization', 'Bearer $secret');
     }
+    if (body != null) {
+      final payload = utf8.encode(jsonEncode(body));
+      req.headers.contentType = ContentType.json;
+      req.contentLength = payload.length;
+      req.add(payload);
+    }
+    final resp = await req.close().timeout(timeout);
+    final raw = await resp.transform(utf8.decoder).join().timeout(timeout);
+    if (resp.statusCode >= 400) {
+      String detail = raw.trim();
+      try {
+        final parsed = jsonDecode(raw);
+        if (parsed is Map && parsed['message'] is String) {
+          detail = (parsed['message'] as String).trim();
+        }
+      } catch (_) {}
+      throw FormatException(
+        detail.isNotEmpty ? detail : 'Clash API HTTP ${resp.statusCode}',
+      );
+    }
+    if (raw.trim().isEmpty) return null;
+    return jsonDecode(raw);
   }
 }

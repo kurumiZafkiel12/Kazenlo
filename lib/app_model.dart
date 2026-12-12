@@ -163,9 +163,16 @@ class AppModel extends ChangeNotifier {
     return ordered;
   }
 
-  ClashApiClient? get _api => core.apiUrl == null
-      ? null
-      : ClashApiClient(core.apiUrl!, secret: _activeSecret);
+  ClashApiClient? _controller;
+  ClashApiClient? get _api {
+    final url = core.apiUrl;
+    if (url == null || _disposed) return null;
+    if (_controller?.baseUrl != url || _controller?.secret != _activeSecret) {
+      _controller?.dispose();
+      _controller = ClashApiClient(url, secret: _activeSecret);
+    }
+    return _controller;
+  }
 
   File _executable(String version) {
     if (Platform.isAndroid) {
@@ -492,6 +499,8 @@ class AppModel extends ChangeNotifier {
 
   void _onCoreChanged() {
     if (!running) {
+      _controller?.dispose();
+      _controller = null;
       _runtimeGeneration++;
       proxies = const {};
       groupOrder = const [];
@@ -585,6 +594,7 @@ class AppModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _controller?.dispose();
     _logFlush?.cancel();
     logRevision.dispose();
     _updateTimer?.cancel();
@@ -962,6 +972,8 @@ class AppModel extends ChangeNotifier {
           }
         }
       }
+      await refreshRuntimeState();
+      if (_disposed || generation != _runtimeGeneration) return;
       proxyMessage =
           '「$groupName」测速完成：成功 $okCount / 失败 $failCount（悬停失败卡片可查看原因）。';
     } finally {
@@ -1284,18 +1296,11 @@ class AppModel extends ChangeNotifier {
       final snapshot = await api.getConnections();
       if (_runtimeGeneration != generation || _disposed) return;
       final previous = traffic;
-      var changed =
+      final changed =
           previous.uploadTotal != snapshot.uploadTotal ||
           previous.downloadTotal != snapshot.downloadTotal ||
           previous.activeConnections != snapshot.activeConnections;
       traffic = snapshot;
-      if (proxies.isEmpty) {
-        final payload = await api.getProxies();
-        if (_runtimeGeneration != generation || _disposed) return;
-        changed = changed || payload.proxies.isNotEmpty;
-        proxies = payload.proxies;
-        groupOrder = payload.groupOrder;
-      }
       if (changed) notifyListeners();
     } catch (_) {
     } finally {
