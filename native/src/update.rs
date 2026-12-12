@@ -87,6 +87,10 @@ fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
     if latest_version <= installed {
         return Ok(json!({"version": latest, "available": false}));
     }
+    // A server-supplied digest cannot extend the embedded release allowlist.
+    if latest != "0.1.5" {
+        return Err("新版本未在客户端清单中登记，请更新已签名的客户端。".into());
+    }
     let candidates = candidate_filenames(latest);
     let (url, expected, size) = if let Some(release) = &release {
         let asset = release
@@ -176,6 +180,9 @@ fn stage_verified(
     if let Err(error) = fs::rename(&temporary, &path) {
         let _ = fs::remove_file(&temporary);
         return Err(error.into());
+    }
+    if fs::read(&path)? != bytes {
+        return Err("落盘内核校验失败。".into());
     }
     Ok(json!({"version": latest, "available": true, "path": path}))
 }

@@ -168,7 +168,9 @@ class AppModel extends ChangeNotifier {
       return File(p.join(bin, 'libavenroute.so'));
     }
     if (Platform.isWindows) {
-      if (version != bundledVersion) throw const FormatException('内核版本与预期不符，未登记该版本。');
+      if (version != bundledVersion) {
+        throw const FormatException('内核版本与预期不符，未登记该版本。');
+      }
       return File(p.join(_protectedBin ?? bin, 'avenroute.exe'));
     }
     return File(p.join(bin, 'avenroute')).absolute;
@@ -1494,10 +1496,7 @@ class AppModel extends ChangeNotifier {
     notifyListeners();
     final current = version;
     try {
-      final result = await NativeCore.stage(
-        current,
-        _protectedBin ?? bin,
-      );
+      final result = await NativeCore.stage(current, _protectedBin ?? bin);
       if (version != current) return;
       if (result['available'] == true) {
         update = CoreRelease(

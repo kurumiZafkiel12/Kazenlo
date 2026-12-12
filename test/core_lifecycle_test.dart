@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +33,32 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         await temporary.delete(recursive: true);
       });
+
+      for (final version in [r'%TEMP%\x', r'%TEMP%\evil', '99.0.0']) {
+        final other = await temporary.createTemp('version-');
+        final original = await AppModel.load(
+          bundledDirectory: bundle,
+          profileDirectory: other,
+        );
+        await original.save();
+        original.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final settings = File(p.join(other.path, 'settings.json'));
+        final json =
+            jsonDecode(await settings.readAsString()) as Map<String, dynamic>;
+        json['version'] = version;
+        await settings.writeAsString(jsonEncode(json));
+        final restored = await AppModel.load(
+          bundledDirectory: bundle,
+          profileDirectory: other,
+        );
+        expect(restored.version, AppModel.windowsBaseline);
+        expect(
+          restored.history.any((log) => log.text.contains('已忽略未登记')),
+          isTrue,
+        );
+        restored.dispose();
+      }
 
       final working = Profile('合格配置', config(0));
       model.replace(working);
