@@ -132,7 +132,7 @@ class AppModel extends ChangeNotifier {
     final count = core.tunRouteCount;
     return count != null && count > 0
         ? 'TUN 已接管 $count 个配置网段。'
-        : 'TUN 网卡已就绪。可在 YAML 的 tun.route-address 中指定网段。';
+        : '适配器就绪，但未接管任何网段（当前仅接管 tun.route-address 列出的 CIDR）';
   }
 
   Profile get example => exampleYaml;
@@ -209,8 +209,9 @@ class AppModel extends ChangeNotifier {
     final result = await Process.run(p.join(dir, 'avenroute.exe'), [
       '--recover-tun',
     ]);
-    if (result.exitCode != 0)
+    if (result.exitCode != 0) {
       throw FormatException('TUN 恢复失败：${result.stderr}');
+    }
     _log(LogSource.system, result.stdout.toString());
     await _scanRoutes();
   });

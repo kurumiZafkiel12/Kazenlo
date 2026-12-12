@@ -5,9 +5,30 @@ import 'package:material_ui/material_ui.dart' show Switch;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazenlo/app_model.dart';
 import 'package:kazenlo/main.dart';
+import 'package:kazenlo/core_process.dart';
 
 void main() {
   final bundle = Platform.environment['KAZENLO_TEST_BUNDLE'];
+
+  testWidgets('zero capture routes display a warning', (tester) async {
+    late AppModel model;
+    await tester.runAsync(() async {
+      final folder = await Directory.systemTemp.createTemp('kazenlo-zero-');
+      model = await AppModel.load(
+        bundledDirectory: bundle,
+        profileDirectory: folder,
+      );
+      model.core.phase = CorePhase.running;
+      model.core.tunDevice = 'AvenRoute';
+      addTearDown(() async {
+        model.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await folder.delete(recursive: true);
+      });
+    });
+    await tester.pumpWidget(Kazenlo(model));
+    expect(find.textContaining('未接管任何网段'), findsOneWidget);
+  }, skip: !Platform.isWindows || bundle == null);
 
   testWidgets(
     'overview and navigation fit wide, compact, and high-DPI layouts',

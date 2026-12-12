@@ -444,7 +444,14 @@ class Overview extends StatelessWidget {
               child: const Text('检测到可能残留的 TUN 路由，清理已登记的路由'),
             ),
           if (Platform.isWindows && model.tunEnabled)
-            Text(model.tunStatus, style: Theme.of(context).textTheme.bodySmall),
+            Text(
+              model.tunStatus,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: (model.core.tunRouteCount ?? 0) == 0
+                    ? Desk.of(context).warn
+                    : null,
+              ),
+            ),
           if (Platform.isLinux &&
               message != null &&
               message.startsWith('Linux TUN 启动失败：')) ...[
