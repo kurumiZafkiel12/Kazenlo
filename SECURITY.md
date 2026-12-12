@@ -19,3 +19,5 @@ Windows x64 使用 asInvoker 清单。启动器在请求 UAC 前核对安装目�
 TokenElevation 判断令牌状态。启动 SID 通过环境变量和 UAC 参数传递，只用于提示和限制自动写入，不用于授权。系统代理跟随当前提权账户，跨账户禁用代理修改与自动恢复。拖放只接受单个本地 YAML/TOML 且需要确认。高权限窗口无法拖放时使用文件选择器。
 
 KAZENLO_DEV_TRUST 默认 OFF，仅通过 build-windows.ps1 -DevTrust 显式开启 Debug。开发版使用应用目录中的 AvenRoute.exe、wintun.dll、kazenlo_native.dll 和 dev-profile，跳过发布签名与哈希验证，不部署到 ProgramData、不自动提权、不在线升级。只在可信开发目录下以普通权限运行。Release 构建强制 OFF。-TestSigning 仅供隔离验收，不能用于发布。发布前对最终目录和压缩包执行 scripts/verify-windows-assets.ps1。线上发布检查是事后复核，不会撤销已发布资产。
+
+--launch-sid 和 KAZENLO_LAUNCH_SID 仅提示跨账户启动，调用方可指定，不参与提权或鉴权。
