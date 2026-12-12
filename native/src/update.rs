@@ -88,7 +88,7 @@ fn fetch(request: Request) -> Result<Value, Box<dyn std::error::Error>> {
         return Ok(json!({"version": latest, "available": false}));
     }
     // A server-supplied digest cannot extend the embedded release allowlist.
-    if latest != "0.1.5" {
+    if latest != "0.1.6" {
         return Err("新版本未在客户端清单中登记，请更新已签名的客户端。".into());
     }
     let candidates = candidate_filenames(latest);

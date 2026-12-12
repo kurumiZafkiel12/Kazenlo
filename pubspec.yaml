@@ -1,7 +1,7 @@
 name: kazenlo
 description: Desktop controller for the AvenRoute Rust core.
 publish_to: none
-version: 0.1.2+12
+version: 0.1.3+13
 
 environment:
   sdk: ^3.10.0

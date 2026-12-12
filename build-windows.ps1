@@ -11,7 +11,7 @@ $ProgressPreference = 'SilentlyContinue'
 if ($CoreExecutable) { $CoreExecutable = (Resolve-Path -LiteralPath $CoreExecutable).Path }
 Push-Location $PSScriptRoot
 try {
-  $coreVersion = '0.1.5'
+  $coreVersion = '0.1.6'
   if (!$CoreExecutable -or $CoreSha256 -notmatch '^[a-fA-F0-9]{64}$') {
     throw "Provide the Windows x64 AvenRoute $coreVersion candidate via -CoreExecutable and -CoreSha256."
   }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3 Windows release gate
+
+- Verify publisher, AMD64 images, hashes and ACLs before UAC and kernel execution. Use Program Files and protected ProgramData storage to isolate trusted code from user profiles.
+- Ignore unregistered releases, archive the retired cache and isolate system proxy backups by SID. Rebind after rollback to avoid a stale proxy port.
+- Surface zero-route TUN and recovery actions. Allow more startup time and request orderly shutdown during startup races.
+- Distinguish probe phases with a five-second budget and groups of twelve. Batch visible log updates and reuse HTTP clients to reduce redundant work.
+- Check release ancestry and checksums. Report OpenSSL discovery errors in the loopback fixture.
+
 ## 0.1.2 Windows candidate
 
 - Request administrator privileges on Windows startup.

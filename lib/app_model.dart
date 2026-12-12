@@ -40,7 +40,7 @@ class AppModel extends ChangeNotifier {
 
   static const baseline = '0.1.1';
   static const linuxBaseline = '0.1.4';
-  static const windowsBaseline = '0.1.5';
+  static const windowsBaseline = '0.1.6';
   static String get bundledVersion => Platform.isLinux
       ? linuxBaseline
       : Platform.isWindows
