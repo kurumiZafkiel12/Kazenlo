@@ -85,6 +85,9 @@ if len(sys.argv) == 5:
         check(selector,[('baidu.com',80,'tcp',1,'DIRECT'),
                         ('provider.invalid',80,'tcp',2,'REJECT')],0,
               [(sites[0],'explicit.dat')],provider+key+': explicit.dat\n')
+    for key in ('geodata-path: explicit.dat','dns: {geodata-path: explicit.dat}','dns: {geosite-path: explicit.dat}'):
+        check(['GEOSITE,'+code+',DIRECT' for code in ('cn','private','category-ads-all','geolocation-!cn')],
+              [],0,[(sites[0],'explicit.dat')],key+'\n')
     sanitized = json.loads(Path(sys.argv[4]).read_text(encoding='utf8'))
     assert len(sanitized)==371
     check(sanitized, [], 4)
